@@ -1,0 +1,46 @@
+name: CLA Assistant
+
+# 貢獻者第一次開 PR 時,機器人會在 PR 留言要求簽署 CLA。
+# 簽名記錄存在本 repo 的 cla-signatures 分支,不依賴任何外部服務。
+# 簽過一次之後,同一個 GitHub 帳號的後續 PR 不會再被詢問。
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  CLAAssistant:
+    runs-on: ubuntu-latest
+    steps:
+      - name: CLA Assistant
+        if: >
+          (github.event.comment.body == 'recheck' ||
+           github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') ||
+          github.event_name == 'pull_request_target'
+        uses: contributor-assistant/github-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-signatures: signatures/version1/cla.json
+          path-to-document: https://github.com/CHANGEME/aeo-audit/blob/main/CLA.md
+          branch: cla-signatures
+          allowlist: bot*,dependabot[bot]
+          custom-notsigned-prcomment: |
+            感謝你的貢獻。這個專案採 open core 模式,合併 PR 前需要你同意 CLA。
+
+            請在下方留言區貼上這一行(完全一致):
+
+            **I have read the CLA Document and I hereby sign the CLA**
+
+            完整條文與中文摘要:https://github.com/CHANGEME/aeo-audit/blob/main/CLA.md
+
+            簽署一次即可,之後的 PR 不會再詢問。你保留自己的著作權。
+          custom-allsigned-prcomment: CLA 已簽署,感謝。

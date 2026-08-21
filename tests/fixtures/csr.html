@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>CSR Fixture</title></head>
+<body>
+<main id="app">
+<p>這一段文字存在於原始 HTML 中,靜態抓取讀得到,渲染後也還在。</p>
+</main>
+<script>
+// 這幾句只有執行 JavaScript 之後才會出現。
+// 多數 AI 檢索型 bot 不執行 JS,所以對它們而言這些內容等同不存在。
+const injected = [
+  "這句話只有在瀏覽器執行 JavaScript 之後才會出現在頁面上。",
+  "定價方案為每月新台幣一千兩百元,包含五個使用者席次與無限量報告。",
+  "本服務的服務水準協議承諾可用度為百分之九十九點九。"
+];
+const app = document.getElementById("app");
+for (const t of injected) {
+  const p = document.createElement("p");
+  p.textContent = t;
+  app.appendChild(p);
+}
+</script>
+</body>
+</html>

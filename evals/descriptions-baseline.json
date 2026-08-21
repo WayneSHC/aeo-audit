@@ -1,0 +1,10 @@
+{
+  "aeo-technical-audit": {
+    "before": "稽核網站能否被 AI 搜尋引擎抓取與理解,產出可稽核的 AEO 技術報告。當使用者詢問網站在 ChatGPT、Perplexity、Claude、Gemini、AI Overviews 等 AI 搜尋中的可見度,或提到 AEO、GEO、答案引擎最佳化、AI 爬蟲被擋、robots.txt 要不要開放 GPTBot、網站是 JS 渲染會不會被 AI 抓不到、JSON-LD 結構化資料檢查、為什麼 AI 都不引用我的網站時,務必使用這個 skill。即使使用者只是丟出一個網址說「幫我看看這個網站的 SEO 有什麼問題」或「這個網站在 AI 搜尋表現如何」,也應該使用,因為徒手判讀會漏掉爬蟲差別待遇與渲染落差這兩類最常見的實際阻擋。",
+    "after": "檢查網站能不能被 AI 爬蟲抓取與讀懂,產出方法論可稽核的技術報告。當使用者給出網址,想知道 AI 爬蟲有沒有被 robots.txt 或 CDN 擋住、JavaScript 渲染的內容 AI 讀不讀得到、JSON-LD 結構化資料有沒有寫對、該不該開放 GPTBot 或 OAI-SearchBot,或提到 AEO、GEO、答案引擎最佳化的技術面問題時,務必使用這個 skill。使用者只是丟出一個網址說「幫我看看這個網站有什麼問題」「這個站 AI 抓不抓得到」「為什麼 ChatGPT 找不到我們網站」時也應該使用,因為徒手判讀會漏掉爬蟲差別待遇與渲染落差這兩類最常見的實際阻擋。判斷準則:使用者手上有網址、問的是網站本身的技術狀態。若使用者問的是品牌在 AI 回答中被引用的比率或與競品的比較,那屬於 aeo-visibility-check。"
+  },
+  "aeo-visibility-check": {
+    "before": "量測品牌在 ChatGPT、Perplexity、Gemini 等 AI 搜尋回答中被引用的機率,並產出競品引用佔比 (Share of Voice)。當使用者問「AI 會不會推薦我的品牌」、「ChatGPT 提到我們公司時說了什麼」、「Perplexity 回答這個問題時引用了誰」、「競爭對手在 AI 搜尋的曝光比我好嗎」、想追蹤 AI 答案中的品牌可見度、或想知道 AI 對品牌講了哪些錯誤資訊時,務必使用這個 skill。使用者提到 AEO 成效量測、AI 品牌監測、LLM 引用率、AI 幻覺查核時同樣適用。需要使用者自備 OpenAI、Perplexity 或 Gemini 的 API key,只要有其中一組就能執行。",
+    "after": "量測品牌在 AI 回答中被引用的機率,並產出競品引用佔比 (Share of Voice)。當使用者關心的是「AI 怎麼講我的品牌」而不是「我的網站能不能被抓取」時使用:想知道 ChatGPT 或 Perplexity 回答產業問題時會不會提到自家品牌、AI 都在推薦哪些競爭對手、AI 是不是講錯了價格或方案內容、想把 AI 推薦度變成可以跟主管交代的數字時,務必使用這個 skill。使用者提到 AI 品牌監測、LLM 引用率、share of voice、AI 幻覺查核時同樣適用。判斷準則:使用者談的是品牌名與競品,不是某個網址的技術狀態。需要自備 OpenAI、Perplexity 或 Gemini 的 API key,有其中一組即可。若使用者要檢查的是某個網址的 robots.txt、渲染或結構化資料,那屬於 aeo-technical-audit。"
+  }
+}

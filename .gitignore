@@ -1,0 +1,16 @@
+# 稽核輸出:含目標站內容與原始回答,不應進版控
+aeo-audit-*.json
+aeo-audit-*.html
+aeo-visibility-*.json
+*.local.json
+
+# 金鑰
+.env
+.env.*
+
+__pycache__/
+*.pyc
+.DS_Store
+
+# CI 測試輸出
+tests/.ci-out/

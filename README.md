@@ -1,0 +1,95 @@
+# aeo-audit
+
+**開源的 AEO 稽核工具組,方法論公開可稽核。**
+
+量測兩件事:網站能不能被 AI 搜尋引擎抓到,以及品牌在 AI 答案中實際被引用的機率。
+以 Claude Code plugin 形式提供,用自然語言就能跑。
+
+現有的 AI 可見度工具都是黑盒——給你一個 73 分,不說怎麼算的。
+這個工具反過來做:**報告裡每個數字都能指回一段可讀的程式碼**,而且刻意不給綜合分數。
+
+---
+
+## 安裝
+
+需要 [uv](https://docs.astral.sh/uv/)。相依套件由腳本自動處理,不需要建虛擬環境。
+
+```bash
+git clone https://github.com/CHANGEME/aeo-audit.git ~/.claude/plugins/aeo-audit
+```
+
+重啟 Claude Code 後,直接說人話即可:
+
+> 幫我看看 example.com 在 AI 搜尋裡的表現
+
+## 內含的 skill
+
+| Skill | 用途 | 需要 API key |
+|---|---|---|
+| `aeo-technical-audit` | AI 爬蟲可達性、SSR/CSR 渲染落差、JSON-LD、Core Web Vitals | 不需要 |
+| `aeo-visibility-check` | 多引擎引用率量測、競品引用佔比 (Share of Voice) | 需要(擇一即可) |
+
+技術稽核**零設定**,裝完就能跑。可見度量測需要自備 OpenAI、Perplexity 或 Gemini 的 key,
+只要有其中一組就能執行。
+
+## 也可以當 CLI 用
+
+```bash
+# 技術稽核
+uv run --script skills/aeo-technical-audit/scripts/audit.py https://example.com/
+python3 skills/aeo-technical-audit/scripts/build_report.py aeo-audit-example.com-*.json
+
+# 首次使用渲染比對需先裝 Chromium(約 150MB)
+uv run --script skills/aeo-technical-audit/scripts/render_probe.py --install
+
+# 可見度量測
+export PERPLEXITY_API_KEY=...
+uv run --script skills/aeo-visibility-check/scripts/measure.py \
+  --queries queries.txt --brand-domain example.com --brand-names "品牌名" -n 3
+```
+
+## 這個工具的三個立場
+
+**一、訓練型與檢索型爬蟲必須分開。**
+擋掉 `GPTBot`、`Google-Extended` 這類訓練用爬蟲**不會**影響 AI 可見度——那是版權決策。
+擋掉 `OAI-SearchBot`、`PerplexityBot` 這類檢索用爬蟲才會。
+把兩者混為一談,就會產出「開放 GPTBot 以提升 AI 可見度」這種錯誤建議。
+
+**二、robots.txt 是宣告,CDN 才是執行。**
+真實的阻擋多半發生在 CDN 或 WAF。本工具兩層都測,還會抓「瀏覽器拿 200、bot 拿 404」
+這種差別待遇——那是最陰險的一類阻擋,因為站方通常根本不知情。
+
+**三、AI 回答具非決定性,可見度是機率值。**
+同一問題問十次會有十個結果。單次量測沒有意義,所以引用率一律以 n 次採樣計算,
+並輸出變異數,讓你能分辨「真的改善了」和「只是雜訊」。
+
+## 已知限制
+
+寫在前面而不是藏在最後:
+
+- 可見度量測是**代理量測**。用 API 拿到的答案與使用者在 chatgpt.com 看到的不是同一件事
+  (系統提示、檢索管線、個人化都不同)。不要宣稱等同產品行為。
+- 單次執行是**一個時間點的快照**。趨勢、競品追蹤、排程監測需要時序資料,不在範圍內。
+- Google AI Overviews 沒有官方 API,不在支援範圍。
+- Core Web Vitals 與 AI 可見度**沒有直接因果關係**,本工具獨立呈現,不併入 AEO 判讀。
+- AI 爬蟲清單會過期,見 `skills/aeo-technical-audit/data/ai-bots.json` 的 `list_reviewed`。
+
+完整的計算方式與偏誤方向見
+[`methodology.md`](skills/aeo-technical-audit/references/methodology.md)。
+
+## 授權與貢獻
+
+開源版採 **Apache-2.0**。
+
+本專案採 open core 模式:開源版做一次性稽核,商業版做持續監測與事實庫維護,
+商業版的收入用來支撐開源版的維護。因此送 PR 前需要簽署 [CLA](CLA.md)——
+第一次開 PR 時機器人會提示,貼一行字即可,你保留自己的著作權。
+不想簽也歡迎開 issue、回報問題、指出方法論的錯誤,那些不需要簽署。
+
+送 PR 前請讀 [CONTRIBUTING.md](CONTRIBUTING.md)。最需要的貢獻是這兩類:
+
+1. **AI 爬蟲清單的更正** — 名稱或用途分類有變動時。這是最需要持續維護的資料。
+2. **引擎轉接層的修復** — 各家 API 介面變動頻繁,壞了請開 issue 附上錯誤訊息。
+
+最重要的一條規則:**任何會變成報告數字的邏輯都必須放在 `scripts/` 裡,不要放進 SKILL.md 的敘述。**
+方法論只能有一份實作,否則 skill 版與 CLI 版的數字會漂移,那會毀掉這個專案唯一的差異化。

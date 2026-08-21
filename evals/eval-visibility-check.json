@@ -1,0 +1,22 @@
+[
+{"query":"我想知道有人問 perplexity「台灣有哪些好用的線上記帳軟體」的時候會不會提到我們，還有它都推薦哪幾家","should_trigger":true},
+{"query":"老闆要我做一份報告，看看在 AI 搜尋裡我們跟三個主要競爭對手誰的曝光比較高，有辦法量化嗎","should_trigger":true},
+{"query":"chatgpt 好像一直跟客戶說我們的方案是月費 990，但我們去年就改成 1290 了，有辦法系統性驗證這件事嗎","should_trigger":true},
+{"query":"我們在做 AEO 但完全沒有數字可以跟老闆交代，有沒有辦法量化「AI 推薦度」這種東西","should_trigger":true},
+{"query":"我有 perplexity 的 api key，想跑一下我們品牌在 AI 回答裡實際被引用的比率","should_trigger":true},
+{"query":"想追蹤 gemini 回答我們產業相關問題的時候都引用哪些網站，因為我們好像一次都沒被引用過","should_trigger":true},
+{"query":"我們公司叫宏達數位，想知道 AI 講到我們的時候都講什麼、有沒有講錯什麼東西","should_trigger":true},
+{"query":"客戶想看 AI search 的 share of voice，這個東西實務上要怎麼算才有意義","should_trigger":true},
+{"query":"幫我測大概 20 個問題在 chatgpt 跟 perplexity 上，看我們官網有沒有被引用到，我 key 都有","should_trigger":true},
+{"query":"為什麼 AI 都在推薦競爭對手不推薦我們？想先搞清楚實際狀況到底有多糟再決定要不要投資源","should_trigger":true},
+{"query":"幫我看看 https://www.mysite.com 的 robots.txt 有沒有不小心擋到 AI 爬蟲，還有 JSON-LD 寫得對不對","should_trigger":false},
+{"query":"幫我用 openai 的 api 寫一個客服機器人，要能查我們的 FAQ 資料庫","should_trigger":false},
+{"query":"我想看我們網站的 google 關鍵字排名變化，用 search console 的資料做個趨勢圖","should_trigger":false},
+{"query":"幫我分析這份使用者問卷，看看受訪者最常主動提到哪些品牌，檔案在 downloads 的 survey.xlsx","should_trigger":false},
+{"query":"幫我寫一份 FAQ 頁面的內容，希望寫成 AI 比較容易直接引用的形式","should_trigger":false},
+{"query":"chatgpt 回答我的 python 問題有錯，它給的 pandas 語法跑不起來，幫我 debug","should_trigger":false},
+{"query":"我想比較 gpt-4.1 跟 gemini 2.5 flash 在中文摘要任務上誰比較準，要怎麼設計評測","should_trigger":false},
+{"query":"幫我查一下這三家競爭對手最近半年發了哪些新聞稿跟產品公告","should_trigger":false},
+{"query":"我們的 perplexity api 一直回 401，幫我看是不是 key 設錯還是 header 格式不對","should_trigger":false},
+{"query":"我們的網站是 CSR 的，想知道改成 SSR 之後 AI 爬蟲是不是就讀得到了，技術上要怎麼驗證","should_trigger":false}
+]

@@ -1,0 +1,39 @@
+# 觸發率評測題組
+
+用來測 SKILL.md 的 `description` 會不會在該觸發的時候觸發、在不該觸發的時候安靜。
+描述是 skill 唯一的觸發依據,寫得再好的內容,不觸發就等於不存在。
+
+每個檔案 20 題,正負各半。負面題目刻意設計成**近似案例**——
+和 skill 共用關鍵字但實際上需要別的東西。明顯無關的題目測不出任何事。
+
+兩個 skill 的題組互為對方的負面案例(例如可見度量測的題目,
+在技術稽核的題組裡標為 `should_trigger: false`),用來檢查兩者的邊界是否清楚。
+
+## 執行
+
+需要可用的 `claude` CLI 登入狀態。
+
+```bash
+cd ~/.claude/skills/skill-creator
+python3 -m scripts.run_loop \
+  --eval-set <本目錄>/eval-technical-audit.json \
+  --skill-path <專案>/skills/aeo-technical-audit \
+  --model claude-opus-5 --max-iterations 5 --runs-per-query 3
+```
+
+輸出的 `best_description` 依 held-out 測試分數挑選,避免對訓練題過擬合。
+
+## descriptions-baseline.json
+
+記錄每次調整 `description` 的前後版本。第一次調整(2026-08-19)是修正兩個 skill
+的觸發邊界重疊——原本兩份描述都出現「AI 可見度」,但一個查的是網站抓不抓得到、
+另一個查的是品牌被不被引用。重疊會讓模型的選擇不穩定,而且選錯的代價不對稱:
+誤選可見度量測會要求使用者提供 API key,但他可能只想做零設定的技術體檢。
+
+這次調整是基於邏輯推理,**尚未經過觸發率實測驗證**。跑完評測後應回頭確認
+邊界是否真的變清楚,以及是否引入了新的漏觸發。
+
+## 修改題組時
+
+題組是量尺。改題目就等於換尺,新舊分數不能直接比較。
+要加題請開新版本並記錄原因,不要就地增刪。

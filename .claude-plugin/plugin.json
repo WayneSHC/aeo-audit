@@ -1,0 +1,11 @@
+{
+  "name": "aeo-audit",
+  "version": "0.1.0",
+  "description": "AEO 稽核工具組:量測網站能否被 AI 搜尋引擎抓取,以及品牌在 AI 答案中被引用的機率。方法論公開可稽核。",
+  "author": {
+    "name": "Shih Hui Chi"
+  },
+  "homepage": "https://github.com/CHANGEME/aeo-audit",
+  "license": "Apache-2.0",
+  "keywords": ["aeo", "geo", "seo", "ai-search", "llm-visibility", "structured-data"]
+}

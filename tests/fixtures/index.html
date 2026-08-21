@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Fixture 測試站</title>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "@id": "http://localhost/#organization",
+  "name": "Fixture 測試公司",
+  "url": "http://localhost/",
+  "sameAs": [
+    "https://www.wikidata.org/wiki/Q000000",
+    "https://www.linkedin.com/company/fixture"
+  ]
+}
+</script>
+
+<script type="application/ld+json">
+{ "@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
+  { "@type": "Question", "name": "這個答案有出現在頁面上嗎",
+    "acceptedAnswer": { "@type": "Answer",
+      "text": "這段答案刻意沒有出現在可見內容裡,用來測試一致性檢查會不會抓到。" } }
+]}
+</script>
+
+<script type="application/ld+json">
+{ "@type": "Article", "headline": "這一塊語法是壞的", }
+</script>
+</head>
+<body>
+<nav>導覽列 首頁 產品 定價 關於我們 聯絡我們</nav>
+<main>
+<h1>Fixture 測試站</h1>
+<p>這是一個給 CI 用的固定測試頁面。它的內容刻意設計成可以驗證稽核腳本的各項偵測邏輯,而且不依賴任何外部網站,所以測試結果是確定性的。</p>
+<p>結構化資料的部分放了三個 JSON-LD 區塊:一個合法的 Organization 實體、一個答案未出現在可見內容中的 FAQPage、以及一個語法錯誤的區塊。稽核腳本應該要分別把它們辨識出來。</p>
+<p>爬蟲的部分,robots.txt 擋掉了一個檢索型的 PerplexityBot 和一個訓練型的 GPTBot。這兩者的影響完全不同,報告必須分開呈現,不能混為一談。</p>
+<p>伺服器端另外針對特定的 User-Agent 回傳不同結果,用來驗證差別待遇與差別供稿的偵測。這類阻擋不會出現在任何 robots.txt 裡面,是只看宣告層的工具抓不到的。</p>
+<p>這段文字刻意寫得夠長,讓靜態內容的位元組數超過門檻,這樣軟性阻擋的比例判斷才會被觸發。內容本身沒有意義,只是為了讓量測有東西可以量。重複的敘述是刻意的,不是疏漏。</p>
+</main>
+<footer>頁尾 版權所有 隱私政策 服務條款</footer>
+</body>
+</html>

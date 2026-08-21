@@ -1,0 +1,22 @@
+[
+{"query":"我們公司網站是用 next.js 做的但都是 client side render，最近老闆一直問為什麼 chatgpt 都查不到我們，可以幫我看一下 https://www.tsmc-parts.com.tw 到底哪裡有問題嗎","should_trigger":true},
+{"query":"幫我檢查 example.com.tw 的 robots.txt，我想知道要不要開放 GPTBot。行銷部門說開了 AI 才找得到我們，但法務那邊有疑慮","should_trigger":true},
+{"query":"老闆丟給我一個網址 https://shop.mybrand.tw/products/abc 說要做 AEO，我完全不知道從哪裡開始，可以先幫我看看現況嗎","should_trigger":true},
+{"query":"我們網站的 JSON-LD 好像有問題，search console 一直說結構化資料有錯但我看不出來哪裡壞掉。網址 https://blog.foo.io/post/123","should_trigger":true},
+{"query":"客戶問我為什麼他們官網在 perplexity 上完全搜不到，我猜是被 cloudflare 擋掉了但不知道怎麼驗證這件事","should_trigger":true},
+{"query":"幫我看 https://www.foodpanda.com.tw 這種 SPA 網站 AI 到底讀不讀得到內容，我們自己的站架構也很像，想先拿它當參考","should_trigger":true},
+{"query":"下週要跟客戶提案 AEO 服務，我需要先幫他們官網 https://www.example-corp.com 做一份技術體檢，最好能產出可以直接給客戶看的報告","should_trigger":true},
+{"query":"我的網站 seo 排名一直很好但最近自然流量掉快三成，懷疑跟 AI 搜尋有關，想先確認網站本身有沒有技術面的問題","should_trigger":true},
+{"query":"checking if ai crawlers can read https://docs.mysite.dev — 我們文件站是 vitepress 生的，不確定靜態化有沒有做完整","should_trigger":true},
+{"query":"我們有開放 Google-Extended 但把 OAI-SearchBot 擋掉了，這樣配置對嗎？網址是 https://www.mycompany.tw","should_trigger":true},
+{"query":"幫我寫一份 robots.txt，我要擋掉所有爬蟲只留 googlebot 跟 bingbot，網站是 wordpress","should_trigger":false},
+{"query":"我想知道 ChatGPT 回答「台灣最好用的記帳軟體」這種問題的時候會不會提到我們品牌，還有它都推薦誰","should_trigger":false},
+{"query":"幫我把這篇產品介紹改寫成答案先行的結構，前面兩三句先講結論，這樣比較容易被 AI 引用","should_trigger":false},
+{"query":"幫我用 playwright 寫一個爬蟲，把 momo 上這個分類的商品價格每天抓一次存成 csv","should_trigger":false},
+{"query":"這個 JSON 檔案格式好像有錯 python 讀不進去，幫我修一下 /Users/wayne/data/config.json","should_trigger":false},
+{"query":"我要在 next.js 專案裡把原本 client side 的頁面改成 SSR，app router 的話要怎麼調整？","should_trigger":false},
+{"query":"幫我分析競爭對手在 google 的關鍵字排名跟流量，我有一份 semrush 匯出的 csv 在 downloads","should_trigger":false},
+{"query":"我們的 cloudflare WAF 一直擋掉正常使用者的請求，log 我貼在下面，幫我看是哪條規則設錯了","should_trigger":false},
+{"query":"我在寫一段 Product 的 JSON-LD，想確認 offers 裡面 priceValidUntil 這個欄位的日期格式規範是什麼","should_trigger":false},
+{"query":"想知道我們網站上個月的流量跟跳出率變化，GA4 的資料我可以匯出給你","should_trigger":false}
+]

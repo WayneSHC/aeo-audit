@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "list_reviewed": "2026-08-19",
+  "note": "Bot 名稱與用途會變動。每季應對照各家官方文件複核一次,來源見 references/ai-bots.md。分類錯誤會導致錯誤建議,這是本工具最需要維護的資料。",
+  "bots": [
+    {"ua": "OAI-SearchBot",         "vendor": "OpenAI",     "purpose": "retrieval", "impact": "high",   "note": "ChatGPT 搜尋索引。擋掉等於放棄 ChatGPT 可見度。"},
+    {"ua": "ChatGPT-User",          "vendor": "OpenAI",     "purpose": "retrieval", "impact": "high",   "note": "使用者觸發的即時抓取。"},
+    {"ua": "PerplexityBot",         "vendor": "Perplexity", "purpose": "retrieval", "impact": "high",   "note": "Perplexity 索引。"},
+    {"ua": "Perplexity-User",       "vendor": "Perplexity", "purpose": "retrieval", "impact": "medium", "note": "使用者觸發的即時抓取。"},
+    {"ua": "Claude-SearchBot",      "vendor": "Anthropic",  "purpose": "retrieval", "impact": "high",   "note": "Claude 搜尋索引。"},
+    {"ua": "Claude-User",           "vendor": "Anthropic",  "purpose": "retrieval", "impact": "medium", "note": "使用者觸發的即時抓取。"},
+    {"ua": "Googlebot",             "vendor": "Google",     "purpose": "retrieval", "impact": "high",   "note": "同時餵養一般搜尋、AI Overviews 與 Gemini grounding。"},
+    {"ua": "bingbot",               "vendor": "Microsoft",  "purpose": "retrieval", "impact": "medium", "note": "餵養 Copilot。"},
+    {"ua": "DuckAssistBot",         "vendor": "DuckDuckGo", "purpose": "retrieval", "impact": "low",    "note": "DuckDuckGo AI 回答。"},
+    {"ua": "Meta-ExternalFetcher",  "vendor": "Meta",       "purpose": "retrieval", "impact": "low",    "note": "Meta AI 使用者觸發抓取。"},
+
+    {"ua": "GPTBot",                "vendor": "OpenAI",     "purpose": "training",  "impact": "none",   "note": "訓練語料抓取。擋掉不影響 AEO 可見度,是版權決策。"},
+    {"ua": "Google-Extended",       "vendor": "Google",     "purpose": "training",  "impact": "none",   "note": "Gemini 訓練用。不影響 Google 索引或 AI Overviews 呈現。"},
+    {"ua": "ClaudeBot",             "vendor": "Anthropic",  "purpose": "training",  "impact": "none",   "note": "訓練語料抓取。"},
+    {"ua": "Applebot-Extended",     "vendor": "Apple",      "purpose": "training",  "impact": "none",   "note": "Apple Intelligence 訓練用。"},
+    {"ua": "CCBot",                 "vendor": "Common Crawl","purpose": "training", "impact": "none",   "note": "公開語料庫,間接餵養多數模型。"},
+    {"ua": "Bytespider",            "vendor": "ByteDance",  "purpose": "training",  "impact": "none",   "note": "抓取行為積極,常被站方基於負載理由封鎖。"},
+    {"ua": "Meta-ExternalAgent",    "vendor": "Meta",       "purpose": "training",  "impact": "none",   "note": "訓練語料抓取。"},
+    {"ua": "Amazonbot",             "vendor": "Amazon",     "purpose": "training",  "impact": "none",   "note": "用途橫跨索引與訓練,官方說明較模糊。"},
+    {"ua": "cohere-ai",             "vendor": "Cohere",     "purpose": "training",  "impact": "none",   "note": ""},
+    {"ua": "Diffbot",               "vendor": "Diffbot",    "purpose": "training",  "impact": "none",   "note": "知識圖譜抓取,轉授權給多家 AI 公司。"}
+  ]
+}

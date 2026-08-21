@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+
+# 檢索型:擋掉會影響 AI 可見度
+User-agent: PerplexityBot
+Disallow: /
+
+# 訓練型:擋掉不影響 AI 可見度,測試分類是否正確
+User-agent: GPTBot
+Disallow: /

@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # bot 清單過期會讓工具安靜產出錯誤結論。每週跑一次,
+  # 讓「該複核了」變成一個會叫的訊號,而不是等某天有人發現。
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: 資料與 skill 定義驗證
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # 只用標準函式庫,不需要安裝任何東西
+      - run: python3 tests/validate_data.py
+
+  test:
+    name: 迴歸測試 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # 測試打的是本地 fixture 伺服器,不連任何外部網站,
+      # 所以結果是確定性的,不會因為別人改網站而變紅。
+      - run: python3 tests/test_audit.py
+
+  test-render:
+    name: 渲染落差偵測
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 快取 Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-v1
+      - name: 安裝 Chromium
+        run: uv run --script skills/aeo-technical-audit/scripts/render_probe.py --install
+      # SSR/CSR 落差是這個專案最主要的差異化,壞掉必須立刻知道
+      - run: python3 tests/test_audit.py --with-render
+
+  degradation:
+    name: 降級路徑
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # 刻意不安裝 Chromium。使用者第一次執行就整個失敗的話不會有第二次,
+      # 所以「相依缺失時仍能完成其餘檢測」必須是被測到的行為,不是期望。
+      - name: 無 Chromium 時仍應完成稽核
+        run: |
+          uv run --script skills/aeo-technical-audit/scripts/audit.py \
+            https://example.com --skip-probe -o /tmp/degraded.json
+          python3 - <<'EOF'
+          import json, sys
+          d = json.load(open("/tmp/degraded.json"))
+          g = d["render_gap"]
+          assert g["measured"] is False, "沒有 Chromium 卻宣稱量測成功"
+          assert g.get("reason"), "跳過渲染卻沒有說明原因"
+          assert d["structured_data"]["entity_count"] >= 0, "結構化資料檢測未執行"
+          assert d["bots"], "爬蟲檢測未執行"
+          print(f"降級正常:{g['reason'][:70]}")
+          EOF
+      - name: 無 API key 時應乾淨退出
+        run: |
+          printf '測試問題\n' > /tmp/q.txt
+          set +e
+          out=$(uv run --script skills/aeo-visibility-check/scripts/measure.py \
+                  --queries /tmp/q.txt --brand-domain example.com --yes 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          [ $code -eq 1 ] || { echo "預期退出碼 1,實得 $code"; exit 1; }
+          echo "$out" | grep -q "沒有可用的引擎" || { echo "缺少可讀的錯誤說明"; exit 1; }
+          echo "無 key 時乾淨退出,訊息正確"
