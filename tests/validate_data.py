@@ -169,7 +169,13 @@ def check_skills() -> None:
 
 def check_evals() -> None:
     print("\n[4] 觸發率題組")
-    for f in sorted((ROOT / "evals").glob("*.json")):
+    # 只認 eval-*.json。evals/ 底下還有別種 JSON(例如描述的歷史版本),
+    # 用命名慣例區分比逐一排除清楚。
+    files = sorted((ROOT / "evals").glob("eval-*.json"))
+    if not files:
+        err("evals/ 底下找不到任何 eval-*.json 題組")
+        return
+    for f in files:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except Exception as exc:
