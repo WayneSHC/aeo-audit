@@ -10,13 +10,14 @@
 
 ### 1. 修正文件連結
 
-`.github/workflows/cla.yml` 裡有兩處 `CHANGEME`，換成實際的 GitHub org 或帳號：
+repo 裡的 GitHub 網址預設是佔位字串,用專案根目錄的腳本一次替換:
 
 ```bash
-sed -i '' 's|CHANGEME|你的-github-帳號|g' .github/workflows/cla.yml
+./bootstrap.sh <你的-github-帳號或-org>
 ```
 
-`.claude-plugin/plugin.json` 的 `homepage` 與 `README.md` 的 clone 網址也有同樣的佔位字串，一併處理。
+它會處理 `README.md`、`.claude-plugin/plugin.json` 與 `.github/workflows/cla.yml`,
+並在結束前確認沒有殘留。已經跑過就會直接跳過。
 
 ### 2. 確認 Action 版本
 

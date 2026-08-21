@@ -15,15 +15,17 @@ fi
 ORG="$1"
 cd "$(dirname "$0")"
 
-if ! grep -rq "CHANGEME" --include="*.md" --include="*.json" --include="*.yml" . ; then
+# 只比對真正的佔位 URL。文件裡「談論」佔位字串的句子必須原封不動,
+# 否則說明會被改成廢話(第一版就踩過這個坑)。
+if ! grep -rq "github.com/CHANGEME" --include="*.md" --include="*.json" --include="*.yml" . ; then
   echo "找不到 CHANGEME,看來已經設定過了。"
   exit 0
 fi
 
 echo "將把 CHANGEME 替換為: $ORG"
-grep -rln "CHANGEME" --include="*.md" --include="*.json" --include="*.yml" . | while read -r f; do
+grep -rln "github.com/CHANGEME" --include="*.md" --include="*.json" --include="*.yml" . | while read -r f; do
   # macOS 與 GNU 的 sed -i 語法不同,用暫存檔繞過差異
-  sed "s|CHANGEME|${ORG}|g" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  sed "s|github.com/CHANGEME|github.com/${ORG}|g" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
   echo "  已更新 $f"
 done
 
