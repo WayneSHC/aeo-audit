@@ -15,7 +15,7 @@
 需要 [uv](https://docs.astral.sh/uv/)。相依套件由腳本自動處理,不需要建虛擬環境。
 
 ```bash
-git clone https://github.com/waynehuichi/aeo-audit.git ~/.claude/plugins/aeo-audit
+git clone https://github.com/WayneSHC/aeo-audit.git ~/.claude/plugins/aeo-audit
 ```
 
 重啟 Claude Code 後,直接說人話即可:
