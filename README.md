@@ -3,18 +3,102 @@
 **開源的 AEO 稽核工具組,方法論公開可稽核。**
 
 量測兩件事:網站能不能被 AI 搜尋引擎抓到,以及品牌在 AI 答案中實際被引用的機率。
-以 Claude Code plugin 形式提供,用自然語言就能跑。
 
 現有的 AI 可見度工具都是黑盒——給你一個 73 分,不說怎麼算的。
 這個工具反過來做:**報告裡每個數字都能指回一段可讀的程式碼**,而且刻意不給綜合分數。
 
+核心是三支獨立的 Python 腳本。**可以直接當命令列工具用,不需要任何 AI agent**;
+也可以裝成 skill,讓 agent 幫你判讀結果、排優先序、寫成人話。兩種用法算出來的是同一組數字。
+
 ---
 
-## 安裝
+## 一、當命令列工具用(不需要 AI agent)
 
-需要 [uv](https://docs.astral.sh/uv/)。相依套件由腳本自動處理,不需要建虛擬環境。
+```bash
+git clone https://github.com/WayneSHC/aeo-audit.git
+cd aeo-audit
+```
 
-在 Claude Code 裡把本 repo 加為 marketplace,然後安裝:
+技術稽核**不需要任何 API key**,因為它是直接對目標網站發 HTTP 請求,不經過第三方服務:
+
+```bash
+uv run --script skills/aeo-technical-audit/scripts/audit.py https://example.com
+```
+
+```bash
+python3 skills/aeo-technical-audit/scripts/build_report.py aeo-audit-example.com-*.json
+```
+
+第一行產出 JSON(原始量測值),第二行把它轉成 HTML 報告。報告產生器只用標準函式庫,
+不需要裝任何東西。
+
+**沒有 uv 的話**,自己建虛擬環境也一樣:
+
+```bash
+python3 -m venv venv && ./venv/bin/pip install "httpx>=0.27" "protego>=0.3" "beautifulsoup4>=4.12"
+```
+
+```bash
+./venv/bin/python skills/aeo-technical-audit/scripts/audit.py https://example.com
+```
+
+渲染落差偵測需要 Chromium(約 150MB,只需裝一次)。**不裝也能跑**,其餘檢測完全不受影響,
+報告會標明這一項跳過:
+
+```bash
+uv run --script skills/aeo-technical-audit/scripts/render_probe.py --install
+```
+
+可見度量測需要自備 API key,三家有一組即可:
+
+`--queries` 吃的是一個每行一題的純文字檔。範例在
+[`queries.example.txt`](skills/aeo-visibility-check/queries.example.txt),複製一份改成自己的問題:
+
+```bash
+cp skills/aeo-visibility-check/queries.example.txt queries.txt
+```
+
+```bash
+export PERPLEXITY_API_KEY=...   # 或 OPENAI_API_KEY / GEMINI_API_KEY
+uv run --script skills/aeo-visibility-check/scripts/measure.py \
+  --queries queries.txt --brand-domain example.com --brand-names "品牌名" -n 3
+```
+
+它會先估算呼叫次數與費用,等你確認才開始花錢。問題怎麼設計會直接決定結果有沒有意義,
+見 [`query-design.md`](skills/aeo-visibility-check/references/query-design.md)。
+
+### 每個 bot 量測到什麼
+
+JSON 裡每一個爬蟲都是一筆完整記錄,宣告層與實地探測分開列:
+
+```json
+{
+  "ua": "OAI-SearchBot", "vendor": "OpenAI",
+  "purpose": "retrieval", "impact": "high",
+  "note": "ChatGPT 搜尋索引。擋掉等於放棄 ChatGPT 可見度。",
+  "declared_allowed": true, "basis": "no-robots-txt",
+  "live": {"status": 200, "bytes": 559, "blocked": false, "reason": "ok"}
+}
+```
+
+`declared_allowed` 是 robots.txt 怎麼寫的,`live` 是實際帶這個 User-Agent 去要一次的結果。
+兩者不一致就是被 CDN 擋了——這是只讀 robots.txt 的工具看不到的。
+
+常用參數:
+
+| 參數 | 作用 |
+|---|---|
+| `--skip-render` | 跳過渲染比對(最耗時的一項) |
+| `--skip-probe` | 只看 robots.txt,不實際發 bot 請求 |
+| `--crux-key` | 帶 CrUX key 才會抓 Core Web Vitals 實地資料 |
+| `-o` | 指定輸出檔名 |
+
+## 二、當 AI agent 的 skill 用
+
+差別在於 agent 會幫你決定跑什麼、解讀結果、排出修正的優先順序,並把發現寫成可以交給客戶的說明。
+數字仍然全部由上面那幾支腳本算,agent 不自己推估。
+
+Claude Code:
 
 ```bash
 claude plugin marketplace add WayneSHC/aeo-audit
@@ -24,17 +108,19 @@ claude plugin marketplace add WayneSHC/aeo-audit
 claude plugin install aeo-audit@aeo-audit
 ```
 
-裝完可以確認一下元件有被抓到:
+裝完確認元件有被抓到,應列出 `Skills (2)`:
 
 ```bash
 claude plugin details aeo-audit
 ```
 
-應該列出 `Skills (2)  aeo-technical-audit, aeo-visibility-check`。
-
-重啟 Claude Code 後,直接說人話即可:
+重啟後直接說人話即可:
 
 > 幫我看看 example.com 在 AI 搜尋裡的表現
+
+**其他 agent 平台**:`SKILL.md` 本身沒有綁定任何平台專屬的工具名稱或欄位,
+唯一的硬需求是該 agent 能執行 shell 指令。但除了 Claude Code 之外我沒有實測過,
+各平台的 skill 載入機制不同,請當成未驗證。
 
 ## 內含的 skill
 
@@ -42,25 +128,6 @@ claude plugin details aeo-audit
 |---|---|---|
 | `aeo-technical-audit` | AI 爬蟲可達性、SSR/CSR 渲染落差、JSON-LD、Core Web Vitals | 不需要 |
 | `aeo-visibility-check` | 多引擎引用率量測、競品引用佔比 (Share of Voice) | 需要(擇一即可) |
-
-技術稽核**零設定**,裝完就能跑。可見度量測需要自備 OpenAI、Perplexity 或 Gemini 的 key,
-只要有其中一組就能執行。
-
-## 也可以當 CLI 用
-
-```bash
-# 技術稽核
-uv run --script skills/aeo-technical-audit/scripts/audit.py https://example.com/
-python3 skills/aeo-technical-audit/scripts/build_report.py aeo-audit-example.com-*.json
-
-# 首次使用渲染比對需先裝 Chromium(約 150MB)
-uv run --script skills/aeo-technical-audit/scripts/render_probe.py --install
-
-# 可見度量測
-export PERPLEXITY_API_KEY=...
-uv run --script skills/aeo-visibility-check/scripts/measure.py \
-  --queries queries.txt --brand-domain example.com --brand-names "品牌名" -n 3
-```
 
 ## 這個工具的三個立場
 
