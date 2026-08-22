@@ -62,6 +62,23 @@ def check_plugin() -> None:
     if not errors:
         ok(f"{d['name']} v{d['version']}")
 
+    # marketplace.json 少了的話,`claude plugin marketplace add` 會直接失敗,
+    # 也就是整個工具裝不起來——但 plugin.json 本身完全正常,單看它看不出問題。
+    mp = ROOT / ".claude-plugin" / "marketplace.json"
+    if not mp.exists():
+        err("缺少 .claude-plugin/marketplace.json,使用者無法安裝這個 plugin")
+        return
+    try:
+        mkt = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception as exc:
+        err(f"marketplace.json 無法解析: {exc}")
+        return
+    entries = mkt.get("plugins") or []
+    if not any(e.get("name") == d.get("name") for e in entries):
+        err(f"marketplace.json 的 plugins 沒有列出 {d.get('name')!r}")
+    else:
+        ok(f"marketplace {mkt.get('name')!r} 已列出 {d['name']}")
+
 
 def check_bots() -> None:
     print("\n[2] ai-bots.json")

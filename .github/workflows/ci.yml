@@ -47,6 +47,11 @@ jobs:
       # 測試打的是本地 fixture 伺服器,不連任何外部網站,
       # 所以結果是確定性的,不會因為別人改網站而變紅。
       - run: python3 tests/test_audit.py
+      # 可見度量測的網路層要 API key 才能測,但統計層是純函式。
+      # 報告上的引用率、變異數、Share of Voice 全部來自那一層,必須測。
+      # 預設種子之外再跑一輪隨機種子,確保排序不依賴 hash 走訪順序。
+      - run: python3 tests/test_measure.py
+      - run: PYTHONHASHSEED=random python3 tests/test_measure.py
 
   test-render:
     name: 渲染落差偵測

@@ -49,7 +49,32 @@ def domain_of(url: str) -> str:
         host = urlparse(url).netloc.lower()
     except ValueError:
         return ""
-    return host[4:] if host.startswith("www.") else host
+    if host.startswith("www."):
+        host = host[4:]
+    return host.split(":")[0]
+
+
+def domain_matches(cited: str, brand: str) -> bool:
+    """網域比對必須逐段對齊,不能用子字串。
+
+    用 `brand in cited` 會把 `myacme.com`、`acme.com.attacker.net` 都算成
+    acme.com 被引用,直接灌水引用率——而引用率是這支工具的頭號指標。
+    正確語意是「同一網域,或其子網域」。
+    """
+    if not cited or not brand:
+        return False
+    return cited == brand or cited.endswith("." + brand)
+
+
+def normalize_brand_domain(raw: str) -> str:
+    """把使用者可能貼進來的各種寫法收斂成純網域。
+
+    接受 example.com / www.example.com / https://www.example.com/path 等寫法。
+    """
+    s = raw.strip().lower()
+    if "//" in s:
+        return domain_of(s)
+    return domain_of("//" + s)
 
 
 # --------------------------------------------------------------------------
@@ -145,9 +170,19 @@ def run_sample(engine: str, query: str, key: str, model: str, timeout: float,
         "cited_domains": domains,
         # 三種狀態要分開記:被引用(有連結)、僅被提及(無連結)、完全未出現。
         # 「提及但沒連結」是很常見也很可惜的狀態,合併統計會看不見。
-        "brand_cited": any(brand_domain in d for d in domains),
+        "brand_cited": any(domain_matches(d, brand_domain) for d in domains),
         "brand_mentioned": any(n.lower() in lowered for n in brand_names),
     }
+
+
+def rank_domains(counter: Counter, top: int) -> list:
+    """次數相同時以網域名排序,讓輸出可重現。
+
+    `Counter.most_common()` 對同票數是依插入順序,而插入順序來自 `set` 的走訪,
+    那受 PYTHONHASHSEED 影響——同一份資料跑兩次會得到不同的競品排名。
+    對一個主打可稽核的工具來說,這種不穩定不能留。
+    """
+    return [list(x) for x in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
 
 
 def summarize(samples: list[dict]) -> dict:
@@ -163,7 +198,8 @@ def summarize(samples: list[dict]) -> dict:
         "mention_rate": round(sum(mentioned) / len(ok), 3),
         # 變異數是判斷「這次的變化是真的改善還是雜訊」的唯一依據。
         "citation_stdev": round(statistics.pstdev(cited), 3) if len(ok) > 1 else 0.0,
-        "share_of_voice": Counter(d for s in ok for d in set(s["cited_domains"])).most_common(15),
+        "share_of_voice": rank_domains(
+            Counter(d for s in ok for d in set(s["cited_domains"])), 15),
     }
 
 
@@ -219,6 +255,9 @@ def main() -> int:
             print("已取消。", file=sys.stderr)
             return 0
 
+    # 使用者很自然會貼 https://www.example.com/ 進來。不正規化的話
+    # 逐段比對會全數落空,引用率一路是 0,而且看起來像「真的沒被引用」。
+    brand_domain = normalize_brand_domain(args.brand_domain)
     brand_names = [n.strip() for n in args.brand_names.split(",") if n.strip()]
     results = []
     for qi, q in enumerate(queries, 1):
@@ -226,7 +265,7 @@ def main() -> int:
         for e in active:
             key = os.environ[ENGINES[e]["env"]]
             samples = [run_sample(e, q, key, ENGINES[e]["model"], args.timeout,
-                                  args.brand_domain, brand_names)
+                                  brand_domain, brand_names)
                        for _ in range(args.samples)]
             row["engines"][e] = {"samples": samples, "summary": summarize(samples)}
             s = row["engines"][e]["summary"]
@@ -247,18 +286,19 @@ def main() -> int:
             "本結果為 API 代理量測。各引擎的消費者產品(ChatGPT、Perplexity、Gemini 網頁版)"
             "使用不同的系統提示與檢索管線,結果不等同使用者實際看到的答案。"
             "報告與對外溝通必須保留此註記。",
-        "brand_domain": args.brand_domain,
+        "brand_domain": brand_domain,
+        "brand_domain_input": args.brand_domain,
         "brand_names": brand_names,
         "engines_used": {e: ENGINES[e]["model"] for e in active},
         "engines_skipped": skipped,
         "samples_per_query_per_engine": args.samples,
         "cost_estimate": est,
-        "overall_share_of_voice": all_domains.most_common(25),
+        "overall_share_of_voice": rank_domains(all_domains, 25),
         "results": results,
     }
 
     out = Path(args.out) if args.out else Path(
-        f"aeo-visibility-{args.brand_domain}-{datetime.now().strftime('%Y%m%d')}.json")
+        f"aeo-visibility-{brand_domain}-{datetime.now().strftime('%Y%m%d')}.json")
     out.write_text(json.dumps(out_doc, ensure_ascii=False, indent=2), encoding="utf-8")
     print(str(out.resolve()))
     return 0

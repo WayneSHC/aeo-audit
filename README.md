@@ -14,9 +14,23 @@
 
 需要 [uv](https://docs.astral.sh/uv/)。相依套件由腳本自動處理,不需要建虛擬環境。
 
+在 Claude Code 裡把本 repo 加為 marketplace,然後安裝:
+
 ```bash
-git clone https://github.com/WayneSHC/aeo-audit.git ~/.claude/plugins/aeo-audit
+claude plugin marketplace add WayneSHC/aeo-audit
 ```
+
+```bash
+claude plugin install aeo-audit@aeo-audit
+```
+
+裝完可以確認一下元件有被抓到:
+
+```bash
+claude plugin details aeo-audit
+```
+
+應該列出 `Skills (2)  aeo-technical-audit, aeo-visibility-check`。
 
 重啟 Claude Code 後,直接說人話即可:
 
