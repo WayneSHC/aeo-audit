@@ -31,9 +31,11 @@ workflow 現在釘的是 `v2.6.1` 的 commit SHA。維持這個選擇的理由�
 - 簽名資料存在**本 repo 的分支**，不依賴上游任何服務，就算上游整個消失也不影響已收集的簽名。
 - 封存的 repo 是唯讀的，標籤不可能被改寫，供應鏈風險比一般 action 低。
 
-**唯一的已知期限**：GitHub 淘汰 `node20` runtime 之後這個 action 會失效。屆時的選項是
-改用維護中的 fork，或轉去託管版 cla-assistant.io。簽名記錄可以照搬，因為它就是一個
-`signatures/version1/cla.json`。
+`action.yml` 宣告的 runtime 是 `node20`，而 GitHub 已經開始淘汰 node20——實跑時 runner 會印
+「This workflow is running with Node 24 by default」並改用 Node 24。**實測在 Node 24 下功能正常**，
+所以這個風險已經發生過一次而且安全通過了。真正會出事的時間點是上游 API 或 runner 更動到這份
+2024 年的 `dist/index.js` 跑不動為止，沒有明確日期。屆時的選項是改用維護中的 fork，或轉去託管版
+cla-assistant.io。簽名記錄可以照搬，因為它就是一個 `signatures/version1/cla.json`。
 
 ### 3. 開啟 workflow 的寫入權限
 
@@ -42,9 +44,11 @@ Repo Settings → Actions → General → Workflow permissions
 
 沒開這個，Action 無法建立 `cla-signatures` 分支，也無法在 PR 留言。
 
-### 4. 建立簽名分支
+### 4. 建立簽名分支（必做，不會自動建立）
 
-Action 首次執行時會自動建立 `cla-signatures` 分支。若要先建好：
+上游 README 讓人以為 action 會自己開分支，**它不會**。分支不存在時的錯誤訊息是
+`Error occurred when creating the signed contributors file: Branch cla-signatures not found.`，
+而且它同時會把 CLA 檢查判成未簽署，讓人誤以為是簽署句貼錯。先手動建好：
 
 ```bash
 git checkout --orphan cla-signatures
@@ -56,16 +60,32 @@ git push origin cla-signatures
 git checkout main
 ```
 
-### 5. 驗證
+### 5. 驗證（已於 2026-08-22 實跑通過）
 
-用另一個 GitHub 帳號（或請人幫忙）開一個測試 PR，確認：
+用另一個 GitHub 帳號開測試 PR，四項全部確認過：
 
-- 機器人有留言要求簽署
-- 貼上簽署句之後狀態變綠
-- `cla-signatures` 分支的 `cla.json` 有記錄到該帳號
-- 同一帳號再開第二個 PR 時**不會**再被詢問
+| 驗證項目 | 結果 |
+| --- | --- |
+| 機器人在 PR 留言要求簽署（自訂中文內容） | 通過 |
+| 貼上簽署句之後檢查轉為 success | 通過 |
+| `cla-signatures` 分支的 `cla.json` 記錄到該帳號 | 通過 |
+| 同一帳號的第二個 PR 不再被詢問 | 通過，且完全沒有留言 |
+
+行為細節，之後看到不用緊張：
+
+- 機器人**不會**另外貼一則「已簽署」，而是**就地改寫原本那則留言**。
+- 檢查結果掛在 workflow 自己的 check run（名稱 `CLAAssistant`），不是 commit status。
+- 簽名句貼錯或分支沒建好時，兩者的表面症狀一樣，都是「未簽署」。先確認分支存在再懷疑簽名句。
 
 驗證完把測試 PR 關掉即可，簽名記錄留著沒關係。
+
+### 6. 外部貢獻者的 CI 需要手動放行
+
+這不是 CLA 的設定問題，但第一次收到 fork PR 時一定會遇到：GitHub 對首次貢獻者預設
+**不自動跑 `pull_request` 觸發的 workflow**，`CI` 會停在 `action_required`，要維護者到
+PR 頁面按 **Approve and run**。
+
+CLA 那支不受影響，因為它用 `pull_request_target`，是以本 repo 的身分執行。
 
 ## 日常維運
 
