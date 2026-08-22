@@ -39,6 +39,13 @@ import httpx
 # 這裡刻意給區間中位數,只為了讓使用者在按下執行前有量級概念,不是帳單。
 COST_PER_CALL = {"perplexity": 0.006, "openai": 0.012, "gemini": 0.004}
 
+# 轉址包裝網域。這些不是真正的引用來源,計入 Share of Voice 只會製造假第一名。
+# 出現在這裡代表該筆引用的真實來源抽不出來,寧可不計也不要記成 Google。
+OPAQUE_DOMAINS = {
+    "vertexaisearch.cloud.google.com",
+    "grounding-api-redirect.googleusercontent.com",
+}
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -84,6 +91,21 @@ def normalize_brand_domain(raw: str) -> str:
 # 回傳統一的 {answer, citations, error} —— 壞掉時只需要修這一格。
 # --------------------------------------------------------------------------
 
+def text_of(content) -> str:
+    """把 message.content 收斂成字串。
+
+    Perplexity 的 content 可能是字串,也可能是 content chunk 陣列。
+    拿到陣列時若直接當字串用,下游 `.lower()` 會拋 AttributeError,
+    而那個位置不在 try 裡面——整批量測會在中途整個掛掉。
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+    return "" if content is None else str(content)
+
+
 def ask_perplexity(query: str, key: str, model: str, timeout: float) -> dict:
     r = httpx.post(
         "https://api.perplexity.ai/chat/completions",
@@ -94,7 +116,7 @@ def ask_perplexity(query: str, key: str, model: str, timeout: float) -> dict:
     if r.status_code != 200:
         return {"error": f"HTTP {r.status_code}: {r.text[:200]}"}
     d = r.json()
-    answer = d["choices"][0]["message"]["content"]
+    answer = text_of(d["choices"][0]["message"]["content"])
     cites = d.get("citations") or [s.get("url") for s in d.get("search_results", []) if s.get("url")]
     return {"answer": answer, "citations": [c for c in cites if c]}
 
@@ -133,9 +155,19 @@ def ask_gemini(query: str, key: str, model: str, timeout: float) -> dict:
     d = r.json()
     cand = (d.get("candidates") or [{}])[0]
     answer = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
-    cites = [c.get("web", {}).get("uri") for c in
-             cand.get("groundingMetadata", {}).get("groundingChunks", [])]
-    return {"answer": answer, "citations": [c for c in cites if c]}
+
+    # Gemini 的 uri 不是出版商網址,是 vertexaisearch.cloud.google.com 的轉址包裝。
+    # 只取 uri 的話,每一筆引用都會被算成 Google 的網域——brand_cited 永遠 False,
+    # Share of Voice 全部塌成同一格。真正的來源在 web.domain(舊回應則落在 title)。
+    cites, domains = [], []
+    for c in cand.get("groundingMetadata", {}).get("groundingChunks", []):
+        web = c.get("web") or {}
+        uri = web.get("uri")
+        if not uri:
+            continue
+        cites.append(uri)
+        domains.append(normalize_brand_domain(web.get("domain") or web.get("title") or ""))
+    return {"answer": answer, "citations": cites, "citation_domains": domains}
 
 
 ENGINES = {
@@ -159,8 +191,11 @@ def run_sample(engine: str, query: str, key: str, model: str, timeout: float,
     if "error" in res:
         return res
 
-    answer = res["answer"] or ""
-    domains = [d for d in (domain_of(u) for u in res["citations"]) if d]
+    answer = text_of(res.get("answer"))
+    # 引擎若自己給了權威網域(Gemini)就用它,否則從 URL 推。
+    supplied = res.get("citation_domains")
+    raw = supplied if supplied is not None else [domain_of(u) for u in res["citations"]]
+    domains = [d for d in raw if d and d not in OPAQUE_DOMAINS]
     lowered = answer.lower()
 
     return {

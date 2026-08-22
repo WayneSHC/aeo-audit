@@ -15,9 +15,28 @@
 |---|---|---|---|
 | Perplexity | `/chat/completions`(Sonar 系列) | `citations` 或 `search_results[].url` | `PERPLEXITY_API_KEY` |
 | OpenAI | Responses API + web search 工具 | `output[].content[].annotations[].url` | `OPENAI_API_KEY` |
-| Gemini | `generateContent` + Google Search grounding | `groundingMetadata.groundingChunks[].web.uri` | `GEMINI_API_KEY` |
+| Gemini | `generateContent` + Google Search grounding | `groundingMetadata.groundingChunks[].web.domain` | `GEMINI_API_KEY` |
 
 模型名稱寫在 `ENGINES` 字典裡,是最常需要更新的地方。
+
+### Gemini 的 uri 不能拿來當來源網域
+
+`groundingChunks[].web.uri` 回傳的**不是出版商網址**,而是 Google 的轉址包裝:
+
+```json
+{"web": {"uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/...",
+         "title": "aljazeera.com", "domain": "aljazeera.com"}}
+```
+
+拿 `uri` 去解析網域,每一筆引用都會變成 `vertexaisearch.cloud.google.com`——
+品牌引用率永遠是 0,Share of Voice 全部塌成同一格,而且**看起來像是真的沒被引用**,
+不會有任何錯誤訊息。真正的來源在 `web.domain`(較舊的回應只有 `web.title`,
+實務上放的也是網域)。
+
+`OPAQUE_DOMAINS` 列的就是這類轉址網域。兩個欄位都抽不出來時,該筆引用**不計入**,
+而不是記成 Google——寧可少算,也不要製造一個假的第一名。
+
+新增引擎時務必先確認:回傳的 URL 是真實來源,還是被包過一層轉址。
 
 ## 代理量測與產品行為的落差
 
