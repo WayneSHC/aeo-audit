@@ -19,11 +19,21 @@ repo 裡的 GitHub 網址預設是佔位字串,用專案根目錄的腳本一次
 它會處理 `README.md`、`.claude-plugin/plugin.json` 與 `.github/workflows/cla.yml`,
 並在結束前確認沒有殘留。已經跑過就會直接跳過。
 
-### 2. 確認 Action 版本
+### 2. Action 版本（已確認，不用再查）
 
-workflow 用的是 `@v2` 這個移動式主版本標籤。首次啟用時請到
-`https://github.com/contributor-assistant/github-action` 確認該標籤仍在維護；
-若專案已改用固定版號，請釘到具體版本以免上游變更打斷流程。
+上游 `contributor-assistant/github-action` **已封存**，作者公告不再維護，最後一版是
+`v2.6.1`（2024-09-26）。而且它**從來沒有 `v2` 這個移動式標籤**，只有具體版號——
+照上游 README 抄 `@v2` 會直接失敗（`Unable to resolve action ... unable to find version v2`）。
+
+workflow 現在釘的是 `v2.6.1` 的 commit SHA。維持這個選擇的理由：
+
+- 功能完整可用，runtime 是 `node20`。
+- 簽名資料存在**本 repo 的分支**，不依賴上游任何服務，就算上游整個消失也不影響已收集的簽名。
+- 封存的 repo 是唯讀的，標籤不可能被改寫，供應鏈風險比一般 action 低。
+
+**唯一的已知期限**：GitHub 淘汰 `node20` runtime 之後這個 action 會失效。屆時的選項是
+改用維護中的 fork，或轉去託管版 cla-assistant.io。簽名記錄可以照搬，因為它就是一個
+`signatures/version1/cla.json`。
 
 ### 3. 開啟 workflow 的寫入權限
 
