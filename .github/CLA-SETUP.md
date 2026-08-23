@@ -91,7 +91,30 @@ CLA 那支不受影響，因為它用 `pull_request_target`，是以本 repo 的
 
 - **`recheck`**：若簽署後狀態沒更新，任何人在 PR 留言 `recheck` 可重跑檢查。
 - **修改 CLA 條文**：改條文等於換一份協議，既有簽名不自動延用。做法是把 `path-to-signatures` 換成 `signatures/version2/cla.json`，讓所有人重簽。不要就地改條文卻沿用同一個簽名檔。
-- **企業貢獻者**：若有公司要以組織名義貢獻，現有的 Individual CLA 不夠，需要另外準備 Corporate CLA。目前尚未撰寫，遇到再處理。
+## 企業貢獻者（Corporate CLA）
+
+條文已備妥：[`CORPORATE-CLA.md`](../CORPORATE-CLA.md)。改寫自 Apache CCLA v1.0，授權條款與個人版對齊（同樣有 sublicense）。
+
+**這條流程無法自動化，機器人不處理 CCLA。** 收到公司簽署時，維護者要做四件事：
+
+1. **收下簽署文件**，確認簽署人有簽署權（頭銜寫在文件上）。**文件本身不要進 repo**，裡面有公司地址與聯絡人。存在自己的檔案裡。
+2. **核對附件 A 的 GitHub 帳號**確實存在，而且拼寫正確。這一步錯了會導致豁免無效，症狀是機器人照樣攔人。
+3. **合併對方在 `cla-signatures` 分支的公開記錄 PR**（`signatures/corporate/index.md`）。這是可稽核的部分：誰簽了、何時簽的、涵蓋哪些帳號，全部公開；文件內容不公開。
+4. **把帳號加進 `cla.yml` 的 `allowlist`**：
+
+   ```yaml
+   allowlist: bot*,dependabot[bot],alice-at-acme,bob-at-acme
+   ```
+
+   `allowlist` 支援 `*` 萬用字元，但**不要**用 `*acme*` 這種模式去涵蓋一家公司——GitHub 帳號名稱和雇主沒有任何關聯，這樣寫會意外豁免無關的人。逐個列出。
+
+第 4 步沒做的話，前三步等於白做：公司簽了，員工還是會被機器人攔。這是最容易漏的一步。
+
+**員工離職時**要從 `allowlist` 移除。離職前送的貢獻仍然有效（CCLA 第 8 條），移除只是防止之後以公司名義繼續貢獻。
+
+### 已知限制
+
+`allowlist` 是「跳過檢查」，不是「記錄為已簽署」。也就是說 `cla-signatures` 分支的 `cla.json` 裡**不會**出現這些帳號，簽名記錄只存在於你手上的文件與 `signatures/corporate/index.md`。要稽核涵蓋範圍時，兩個地方都要看。這是上游 action 的設計，改不了。
 
 ## 已知限制
 

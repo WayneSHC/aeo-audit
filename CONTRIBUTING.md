@@ -22,6 +22,8 @@ I have read the CLA Document and I hereby sign the CLA
 
 不想簽也沒關係：開 issue、回報 bug、提供測試案例、指出方法論的錯誤，這些都不需要簽署，而且同樣有價值。
 
+**以公司名義貢獻的話**，上面那行留言不夠。程式碼是職務上完成的話著作權屬於公司，員工個人簽署不具效力。這種情況請走 [CORPORATE-CLA.md](CORPORATE-CLA.md)：由有簽署權的人簽一次，列出授權的 GitHub 帳號，之後那些帳號送 PR 就不會再被機器人攔。
+
 ## 二、最需要的貢獻
 
 ### 1. AI 爬蟲清單的更正
@@ -73,8 +75,17 @@ SKILL.md 負責告訴模型跑什麼、怎麼解讀、怎麼排優先序。計�
 
 ```bash
 python3 tests/validate_data.py          # 資料與 skill 定義的靜態驗證
-python3 tests/test_audit.py             # 迴歸測試(不連外部網站)
+python3 tests/test_audit.py             # 技術稽核的迴歸測試(不連外部網站)
+python3 tests/test_measure.py           # 可見度量測的統計層(引用率、SoV)
+python3 tests/test_engines.py           # 引擎回應的解析(用 fixture,不打真的 API)
 python3 tests/test_audit.py --with-render   # 加測渲染落差,需要 Chromium
+```
+
+`test_measure.py` 在 CI 會多跑一輪 `PYTHONHASHSEED=random`,確保競品排名不依賴
+hash 走訪順序。動到 `rank_domains()` 或任何用到 `set` 的排序邏輯時,請自己也跑一次:
+
+```bash
+PYTHONHASHSEED=random python3 tests/test_measure.py
 ```
 
 測試打的是 `tests/fixtures/` 的本地伺服器,不連任何外部站點。這是刻意的:

@@ -12,6 +12,8 @@
 
 如果你不同意，我們仍然歡迎你開 issue、回報問題、提供測試案例，那些都不需要簽署。
 
+**如果貢獻是你在職務上完成、著作權屬於公司**，個人簽署不具效力，因為權利不在你手上。那種情況要由公司簽 [CORPORATE-CLA.md](CORPORATE-CLA.md)，流程不同（不能靠 PR 留言）。
+
 **以下英文條文為正式版本；中文摘要與英文條文有出入時，以英文為準。**
 
 ---
@@ -102,7 +104,8 @@ Your employer(s) has rights to intellectual property that You create that
 includes Your Contributions, You represent that You have received permission
 to make Contributions on behalf of that employer, that Your employer has
 waived such rights for Your Contributions to the Maintainer, or that Your
-employer has executed a separate Corporate CLA with the Maintainer.
+employer has executed a separate [Corporate CLA](CORPORATE-CLA.md) with the
+Maintainer.
 
 ### 5. Original Creation
 
