@@ -56,9 +56,32 @@ python3 -m scripts.run_loop \
 `aeo-visibility-check`——這代表兩個 skill 的邊界指引有效。
 
 **結論:run_loop 的絕對數字不可用於判斷描述好壞,只有同一批描述之間的
-相對比較勉強有參考價值。要驗證觸發行為,請把 skill 裝到 `~/.claude/skills/`
-(或做符號連結)後用 `claude -p` 實測,並從 stream-json 抓 `"skill"` 欄位
-確認被呼叫的是哪一個。**
+相對比較勉強有參考價值。要驗證觸發行為,請把 skill 真的裝起來後用 `claude -p` 實測,
+並從 stream-json 抓 `"skill"` 欄位確認被呼叫的是哪一個。**
+
+## 正確的量測方式:probe_triggers.py
+
+上面那個方法已經寫成腳本,直接跑就好:
+
+```bash
+python3 evals/probe_triggers.py
+```
+
+它會把 `eval-*.json` 的 40 題全部跑過,輸出每題的實際觸發結果與 recall / precision,
+並存一份 `probe-result.json`。三個設計重點:
+
+- **關掉所有會做事的工具**(`Bash`、`WebFetch`、`Read` 等)。我們量的是「有沒有決定要用
+  這個 skill」,不是「跑完一次稽核」——不關掉的話每一題都會真的去抓網站,慢且沒必要。
+- **名稱取 `:` 之後那一段**。裝成 plugin 之後 skill 名稱會帶命名空間
+  (`aeo-audit:aeo-technical-audit`),只比對完整字串會全部判成沒觸發。
+- **只比對 `input.skill` 欄位,不是「有沒有叫 Skill 工具」**。早期版本只檢查
+  `"name":"Skill"`,量到的是「有沒有叫任何 skill」而不是「叫了哪一個」,
+  會把「正確路由到另一個 skill」誤判成成功。
+
+**前置條件:`claude -p` 要能認證。**它走的是 keychain 裡的 OAuth token,和互動式
+session 不是同一條路徑。token 過期時會收到 `401 OAuth access token has been revoked`,
+而且**`claude auth status` 仍然會回報 `loggedIn: true`**——它不驗證 token。
+遇到這個狀況跑 `claude setup-token` 重新取得。
 
 另外要注意觸發本身具非決定性:同一題不同次執行結果可能不同
 (JSON-LD 那題就出現過),單次結果不足以下結論。
