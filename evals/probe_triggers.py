@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,19 +22,11 @@ BLOCKED = ["Bash", "WebFetch", "WebSearch", "Read", "Write", "Edit", "Glob", "Gr
 TIMEOUT = 180
 
 
-def skills_invoked(query: str) -> tuple[list[str], str]:
-    """回傳 (被呼叫的 skill 名稱清單, 診斷訊息)。"""
-    cmd = ["claude", "-p", query, "--output-format", "stream-json", "--verbose",
-           "--disallowedTools", *BLOCKED]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return [], "TIMEOUT"
-    if p.returncode != 0:
-        return [], f"EXIT{p.returncode}: {(p.stderr or p.stdout or '')[:120]}"
-
+def _parse_stream(stdout: str) -> tuple[list[str], str]:
+    """從 stream-json 抽出 skill 名稱,以及 result 訊息(失敗時的真正原因在這裡)。"""
     found: list[str] = []
-    for line in p.stdout.splitlines():
+    result_msg = ""
+    for line in stdout.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -41,6 +34,8 @@ def skills_invoked(query: str) -> tuple[list[str], str]:
             d = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if d.get("type") == "result":
+            result_msg = str(d.get("result") or "")[:200]
         msg = d.get("message") or {}
         for b in msg.get("content") or []:
             if not isinstance(b, dict) or b.get("type") != "tool_use":
@@ -51,7 +46,33 @@ def skills_invoked(query: str) -> tuple[list[str], str]:
             name = inp.get("skill") or inp.get("command") or "?"
             # plugin 安裝後名稱會帶命名空間,例如 aeo-audit:aeo-technical-audit
             found.append(name.split(":")[-1])
-    return found, "ok"
+    return found, result_msg
+
+
+def skills_invoked(query: str, attempts: int = 3) -> tuple[list[str], str]:
+    """回傳 (被呼叫的 skill 名稱清單, 診斷訊息)。
+
+    診斷不是 "ok" 時,**這一筆不能拿來計分**。失敗的 run 一定回傳空清單,
+    而空清單和「正確地沒有觸發」長得一模一樣——把它當成負面案例答對,
+    會讓負面正確率憑空變高。這是本腳本第一版真的犯過的錯。
+
+    併發呼叫會撞到暫時性錯誤,所以重試。單次失敗不代表不觸發。
+    """
+    cmd = ["claude", "-p", query, "--output-format", "stream-json", "--verbose",
+           "--disallowedTools", *BLOCKED]
+    diag = "unknown"
+    for n in range(attempts):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            diag = "TIMEOUT"
+            continue
+        found, result_msg = _parse_stream(p.stdout)
+        if p.returncode == 0:
+            return found, "ok"
+        diag = f"EXIT{p.returncode}: {result_msg or (p.stderr or '')[:200]}"
+        time.sleep(3 * (n + 1))
+    return [], diag
 
 
 def run(path: Path, expected: str) -> dict:
@@ -64,12 +85,14 @@ def run(path: Path, expected: str) -> dict:
         return {"i": i, "query": case["query"], "should": case["should_trigger"],
                 "got": got, "diag": diag}
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=2) as ex:
         for r in ex.map(one, enumerate(cases)):
             results.append(r)
-            hit = expected in r["got"]
-            ok = hit if r["should"] else not hit
-            mark = "OK  " if ok else "MISS"
+            if r["diag"] != "ok":
+                mark = "ERR "
+            else:
+                hit = expected in r["got"]
+                mark = "OK  " if (hit if r["should"] else not hit) else "MISS"
             got = ",".join(r["got"]) or "(無)"
             print(f"{mark} 期望={'觸發' if r['should'] else '不觸發'} "
                   f"實際={got} | {r['query'][:44]}", flush=True)
@@ -79,18 +102,26 @@ def run(path: Path, expected: str) -> dict:
 def report(name: str, block: dict) -> None:
     exp = block["expected"]
     rs = block["results"]
-    pos = [r for r in rs if r["should"]]
-    neg = [r for r in rs if not r["should"]]
+    errs = [r for r in rs if r["diag"] != "ok"]
+    # 只有成功執行的 run 能計分。失敗的一律排除,不能當成「沒觸發」。
+    usable = [r for r in rs if r["diag"] == "ok"]
+    pos = [r for r in usable if r["should"]]
+    neg = [r for r in usable if not r["should"]]
     tp = sum(1 for r in pos if exp in r["got"])
     fp = sum(1 for r in neg if exp in r["got"])
-    errs = [r for r in rs if r["diag"] != "ok"]
     print(f"\n== {name} ==")
-    print(f"  正面(應觸發)  {tp}/{len(pos)}   recall  {tp/len(pos):.0%}")
-    print(f"  負面(不應觸發) {len(neg)-fp}/{len(neg)}   誤觸發 {fp} 次")
+    if errs:
+        print(f"  **執行失敗 {len(errs)}/{len(rs)} 筆,已排除不計分**")
+        for e in errs[:3]:
+            print(f"     {e['diag'][:90]}")
+        if len(rs) - len(errs) < len(rs) * 0.8:
+            print("     失敗比例過高,以下數字樣本不足,不要拿來下結論。")
+    if pos:
+        print(f"  正面(應觸發)  {tp}/{len(pos)}   recall  {tp/len(pos):.0%}")
+    if neg:
+        print(f"  負面(不應觸發) {len(neg)-fp}/{len(neg)}   誤觸發 {fp} 次")
     if tp + fp:
         print(f"  precision {tp/(tp+fp):.0%}")
-    if errs:
-        print(f"  執行異常 {len(errs)} 筆: {[e['diag'][:40] for e in errs][:3]}")
     for r in pos:
         if exp not in r["got"]:
             print(f"  漏觸發: {r['query'][:60]} → {','.join(r['got']) or '(無)'}")
