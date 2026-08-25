@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>CSR 空殼 Fixture</title></head>
+<body>
+<div id="app"></div>
+<noscript>We're sorry but this app doesn't work properly without JavaScript enabled.</noscript>
+<script>
+// 這份 fixture 模擬純 CSR 單頁應用:靜態 HTML 幾乎沒有主內容,
+// 所有東西都靠 JavaScript 掛上去。real-world 對應案例是 104.com.tw
+// (2026-08-24 實跑,靜態主內容 0 字元,可見文字只有一句「請開啟 JavaScript」)。
+//
+// 這類站的危險之處在於它對每個爬蟲都回 200。只看狀態碼的工具會判「全部放行」,
+// 而實際上它對所有不執行 JS 的 AI 爬蟲 100% 隱形。
+document.getElementById("app").innerHTML =
+  "<main><p>這一整段內容只有執行 JavaScript 之後才會出現,靜態抓取讀不到。</p></main>";
+</script>
+</body>
+</html>

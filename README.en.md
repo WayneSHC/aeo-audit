@@ -107,8 +107,18 @@ Common flags:
 |---|---|
 | `--skip-render` | Skip the render comparison (the slowest check) |
 | `--skip-probe` | Read robots.txt only; send no bot requests |
+| `--confirm N` | Probes per bot (default 3). `1` is fastest but not reproducible |
 | `--crux-key` | Supply a CrUX key to pull Core Web Vitals field data |
 | `-o` | Output filename |
+
+**About `--confirm`:** CDN bot management is probabilistic. Probing `openai.com` with one
+User-Agent at five-second intervals returned `403 / 200 / 200 / 403` — and it is not rate
+limiting, since eight back-to-back requests all returned 200. Each bot is therefore probed
+several times and every verdict carries a "blocked k of N times" ratio. **Read the ratio,
+not the label**: the label flips at the boundary between "always blocked" and "sometimes
+blocked", the ratio does not. Details in
+[`references/methodology.md`](skills/aeo-technical-audit/references/methodology.md)
+(Traditional Chinese).
 
 ## 2. As a skill for an AI agent
 

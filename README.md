@@ -92,8 +92,14 @@ JSON 裡每一個爬蟲都是一筆完整記錄,宣告層與實地探測分開�
 |---|---|
 | `--skip-render` | 跳過渲染比對(最耗時的一項) |
 | `--skip-probe` | 只看 robots.txt,不實際發 bot 請求 |
+| `--confirm N` | 每個 bot 探測幾次(預設 3)。設 1 最快,但判定不可重現 |
 | `--crux-key` | 帶 CrUX key 才會抓 Core Web Vitals 實地資料 |
 | `-o` | 指定輸出檔名 |
+
+**關於 `--confirm`:** CDN 的 bot 偵測是機率性的。實測 `openai.com`,同一個 UA 間隔發四次
+得到 `403 / 200 / 200 / 403`(而且不是速率限制——連發八次反而全過)。所以每個 bot 探測多次,
+報告上每一格都寫「幾次被擋」。**看比例,不要只看判定類別**:類別在邊界會翻面,比例不會。
+細節見 [`references/methodology.md`](skills/aeo-technical-audit/references/methodology.md)。
 
 ## 二、當 AI agent 的 skill 用
 

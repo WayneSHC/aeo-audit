@@ -27,6 +27,14 @@ SCRIPTS = HERE.parent / "skills" / "aeo-technical-audit" / "scripts"
 TINY_PAGE = b"<!doctype html><html><body><p>Nothing here.</p></body></html>"
 
 
+# 機率性阻擋的模擬用計數器。真實世界裡 Cloudflare 這類 bot 管理不是
+# 「這個 UA 一律擋」,而是同一個 UA 有時 403、有時 200(2026-08-24 對
+# openai.com 實測:間隔發四次得到 403/200/200/403)。單次探測會把擲硬幣
+# 的結果寫成事實,所以這裡要有一個會翻轉的 fixture 來守住複驗邏輯。
+_flaky_hits: dict[str, int] = {}
+_flaky_lock = threading.Lock()
+
+
 class FixtureHandler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(FIXTURES), **kw)
@@ -41,6 +49,15 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         if "Perplexity-User" in ua:
             self.send_error(404)
             return
+
+        # 機率性阻擋:第一次擋,之後放行。複驗會拿到混合結果,
+        # 正確行為是標為「間歇」,不是斷言封鎖也不是斷言放行。
+        if "Amazonbot" in ua:
+            with _flaky_lock:
+                _flaky_hits["Amazonbot"] = n = _flaky_hits.get("Amazonbot", 0) + 1
+            if n == 1:
+                self.send_error(403)
+                return
 
         # 差別供稿:狀態碼正常,但內容被抽掉大半
         if "DuckAssistBot" in ua:
@@ -128,6 +145,21 @@ def main() -> int:
         c.eq("正常 bot 未被誤判為封鎖",
              bot(d, "OAI-SearchBot")["live"]["blocked"], False)
 
+        # --- 機率性阻擋的複驗(單次探測會把擲硬幣結果寫成事實) ---
+        am = bot(d, "Amazonbot")["live"]
+        c.eq("間歇性阻擋不被斷言為封鎖", am["blocked"], None)
+        c.eq("間歇性阻擋標記為不一致", am["consistent"], False)
+        c.true("間歇性阻擋有複驗多次", am["samples"] >= 2, f"samples={am['samples']}")
+        c.true("複驗次數少於總次數", 0 < am["blocked_samples"] < am["samples"],
+               f"{am['blocked_samples']}/{am['samples']}")
+        c.true("間歇性阻擋的原因有寫明", "間歇" in am["reason"], am["reason"])
+        c.eq("一致的封鎖仍標為一致", bot(d, "Perplexity-User")["live"]["consistent"], True)
+
+        # --- 靜態主內容(無條件量測,不依賴 Playwright) ---
+        st = d["static_content"]
+        c.eq("有內容的頁面判為 ok", st["state"], "ok")
+        c.true("靜態主內容有字數", st["main_chars"] > 500, f"{st['main_chars']} 字元")
+
         # --- 結構化資料 ---
         sd = d["structured_data"]
         c.eq("辨識出 Organization", sd["has_organization"], True)
@@ -154,8 +186,32 @@ def main() -> int:
         c.true("報告未引入綜合評分", "不提供綜合分數" in html)
         c.true("報告支援深色模式", "prefers-color-scheme" in html)
 
+        print("\n[3] CSR 空殼:沒有 Chromium 也必須抓到")
+        # 這是 2026-08-24 對 104.com.tw 實跑時漏掉的案例。當時 --skip-render,
+        # 靜態主內容 0 字元,報告首頁卻大字寫「檢索型 Bot 放行 6/10」——
+        # 對所有 AI 爬蟲 100% 隱形的站拿到了綠燈。空殼偵測不能掛在可選相依上。
+        ds = run_audit(f"{base}/shell.html", tmp / "shell.json", ["--skip-render"])
+        sc = ds["static_content"]
+        c.eq("CSR 空殼判為 empty", sc["state"], "empty")
+        c.true("空殼的主內容字數極低", sc["main_chars"] < 200, f"{sc['main_chars']} 字元")
+        c.eq("空殼站每個 bot 仍拿到 200(這正是危險之處)",
+             bot(ds, "OAI-SearchBot")["live"]["status"], 200)
+        c.eq("狀態碼 200 不等於讀得到內容",
+             bot(ds, "OAI-SearchBot")["live"]["blocked"], False)
+
+        reps = tmp / "shell.html"
+        subprocess.run([sys.executable, str(SCRIPTS / "build_report.py"),
+                        str(tmp / "shell.json"), str(reps)],
+                       check=True, capture_output=True, timeout=120)
+        shtml = reps.read_text(encoding="utf-8")
+        c.true("報告把空殼警語擺在放行數字之前",
+               "不代表讀得到內容" in shtml,
+               "警語缺失,報告會被讀成好消息")
+        c.true("空殼警語出現在爬蟲可達性一節之前",
+               shtml.index("不代表讀得到內容") < shtml.index("AI 爬蟲可達性"))
+
         if want_render:
-            print("\n[3] 渲染落差 (csr.html,需要 Chromium)")
+            print("\n[4] 渲染落差 (csr.html,需要 Chromium)")
             d2 = run_audit(f"{base}/csr.html", tmp / "csr.json", [])
             g = d2["render_gap"]
             c.eq("渲染比對有執行", g["measured"], True)
@@ -167,7 +223,7 @@ def main() -> int:
                    f"coverage={g['sentence_coverage']}")
             c.true("缺失範例含實際句子", bool(g["missing_samples"]))
         else:
-            print("\n[3] 渲染落差:略過(加 --with-render 啟用)")
+            print("\n[4] 渲染落差:略過(加 --with-render 啟用)")
 
     finally:
         srv.shutdown()

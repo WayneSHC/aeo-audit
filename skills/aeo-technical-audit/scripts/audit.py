@@ -19,6 +19,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -104,7 +105,7 @@ def evaluate_declared(robots_body: str | None, target_url: str, bots: list[dict]
 # 實測層:CDN / WAF 才是真正執行阻擋的地方
 # --------------------------------------------------------------------------
 
-def live_probe(url: str, ua: str, timeout: float,
+def probe_once(url: str, ua: str, timeout: float,
                baseline_status: int, baseline_bytes: int) -> dict:
     """帶指定 User-Agent 實際發一次請求,並和瀏覽器 UA 的結果對照。
 
@@ -146,6 +147,59 @@ def live_probe(url: str, ua: str, timeout: float,
     return {**base, "blocked": False, "reason": "ok"}
 
 
+def live_probe(url: str, ua: str, timeout: float,
+               baseline_status: int, baseline_bytes: int,
+               confirm: int = 3, gap: float = 1.5) -> dict:
+    """實測一次;判定為封鎖時再重測幾次,把「機率性阻擋」和「政策」分開。
+
+    為什麼非做不可:實測發現 Cloudflare 這類 bot 管理是**機率性**的。
+    同一個 UA、同一個網址,間隔發四次得到 403 / 200 / 200 / 403。
+    (不是速率限制——連發八次反而全部 200,所以「放慢就好」是錯的解法。)
+
+    單次探測等於把擲硬幣的結果寫進報告。實跑 openai.com 三次,20 個 bot
+    裡有 5 個判定會翻轉。對一個主打方法論可稽核的工具,同一個站跑兩次給出
+    不同答案是最不能留的缺陷,所以這裡寧可多花幾個請求換可重現性。
+
+    抽樣必須**對稱**:每個 bot 都測 confirm 次,不論首測結果。
+
+    這一版原本只在首測判定為封鎖時複驗,想省請求。實測證明那是錯的:
+    修好之後重跑 openai.com 三輪,仍有 6 個 bot 判定翻轉,因為「放行」
+    是單一樣本——首測僥倖通過就不再複驗,於是同一個 bot 可能這輪 ok、
+    下輪 BLOCKED。不對稱抽樣把偏誤留在最不該留的方向(誤報為通過)。
+
+    成本是請求數乘以 confirm 倍,這是可重現性的價碼,寫在 --confirm 說明裡
+    讓使用者自己決定。要快就 --confirm 1,但那等於接受單次探測不可重現。
+
+    仍然存在的限制:機率性現象無法用有限樣本完全消除。p=0.5 的 bot 在
+    3 個樣本下仍有約 25% 的機率被歸成乾淨的是非題。所以 k/N 一律輸出,
+    讓不確定性留在數字上,而不是被判定吃掉。
+    """
+    n = max(1, confirm)
+    results = []
+    for i in range(n):
+        if i:
+            # 樣本之間要留間隔。連續發出的請求會落在同一個判定窗口裡,
+            # 樣本會高度相關,那就失去複驗的意義了。
+            time.sleep(gap)
+        results.append(probe_once(url, ua, timeout, baseline_status, baseline_bytes))
+
+    hits = [r for r in results if r.get("blocked") is True]
+    k = len(hits)
+    if not hits:
+        return {**results[0], "samples": n, "blocked_samples": 0, "consistent": True}
+    if k == n:
+        return {**hits[0], "samples": n, "blocked_samples": k, "consistent": True}
+
+    # 混合結果。這種 bot 有時進得來、有時進不來,兩種說法都不誠實,
+    # 所以獨立標記出來,不讓它偽裝成乾淨的是非題。
+    passed = next(r for r in results if r.get("blocked") is not True)
+    return {**passed, "blocked": None, "samples": n, "blocked_samples": k,
+            "consistent": False,
+            "reason": (f"間歇性阻擋:{n} 次中 {k} 次被擋"
+                       f"(樣本:{hits[0].get('reason')})。"
+                       f"多半是 CDN 的機率性 bot 偵測,不是站方政策。")}
+
+
 # --------------------------------------------------------------------------
 # 內容萃取
 # --------------------------------------------------------------------------
@@ -161,6 +215,42 @@ def main_text(html: str) -> str:
         tag.decompose()
     node = soup.find("main") or soup.find("article") or soup.body or soup
     return norm_ws(node.get_text(" "))
+
+
+# 靜態主內容低於這個字數,就當作「爬蟲拿不到內容」。
+# 抓的是 CSR 空殼:主內容 0 字元、整頁只剩一句「請開啟 JavaScript」。
+# 值訂得比任何有內容的頁面都低,寧可漏報也不要把正常的短頁面誤判成空殼。
+EMPTY_MAIN_CHARS = 200
+THIN_MAIN_CHARS = 500
+
+
+def assess_static_content(page_text: str) -> dict:
+    """量爬蟲實際讀得到多少字。**無條件執行,不依賴 Playwright。**
+
+    為什麼獨立成一項:原本只有 render_gap 會抓到 CSR 空殼,而那項需要
+    Chromium。實跑 104.com.tw(純 Vue CSR)時用 --skip-render,靜態主內容
+    是 0 字元、可見文字只有一句「請開啟 JavaScript」,報告卻在首頁大字寫
+    「檢索型 Bot 放行 6/10」——對所有 AI 爬蟲 100% 隱形的站拿到了綠燈。
+
+    「可達」和「讀得到東西」是兩件事。狀態碼 200 只證明前者。
+    這個量測不需要任何額外相依,main_text() 本來就在算了,沒有理由讓
+    最嚴重的失敗模式掛在一個可選相依上。
+    """
+    chars = len(page_text)
+    if chars < EMPTY_MAIN_CHARS:
+        state, note = "empty", (
+            f"靜態 HTML 的主內容只有 {chars} 個字元。AI 爬蟲不執行 JavaScript,"
+            f"這代表它們實質上讀不到任何內容——不論狀態碼是不是 200。"
+            f"這通常是 CSR 單頁應用,修法是導入 SSR 或預先渲染。")
+    elif chars < THIN_MAIN_CHARS:
+        state, note = "thin", (
+            f"靜態主內容僅 {chars} 個字元,偏少。若這一頁本來就短可以忽略,"
+            f"否則要確認主要內容是不是靠 JavaScript 才出現。")
+    else:
+        state, note = "ok", f"靜態主內容 {chars} 個字元,爬蟲讀得到。"
+    return {"main_chars": chars, "sentence_count": len(sentences(page_text)),
+            "state": state, "note": note,
+            "thresholds": {"empty": EMPTY_MAIN_CHARS, "thin": THIN_MAIN_CHARS}}
 
 
 def sentences(text: str, min_len: int = 25) -> list[str]:
@@ -355,7 +445,7 @@ def fetch_crux(url: str, api_key: str | None, timeout: float) -> dict:
 # --------------------------------------------------------------------------
 
 def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
-          crux_key: str | None) -> dict:
+          crux_key: str | None, confirm: int = 3) -> dict:
     bots = json.loads(BOTS_FILE.read_text(encoding="utf-8"))
     origin = origin_of(url)
 
@@ -374,7 +464,8 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
                            "reason": "skipped" if skip_probe else "declared-disallowed"}
         else:
             row["live"] = live_probe(url, row["ua"], timeout,
-                                     page.status_code, len(page.content))
+                                     page.status_code, len(page.content),
+                                     confirm=confirm)
 
     parsed = extract_jsonld(html)
     page_text = main_text(html)
@@ -393,6 +484,8 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
         "robots_txt": {k: v for k, v in robots.items() if k != "body"},
         "robots_txt_present": robots["body"] is not None,
         "bots": declared,
+        "probe_confirmations": 1 if skip_probe else confirm,
+        "static_content": assess_static_content(page_text),
         "structured_data": analyze_jsonld(parsed, page_text),
         "render_gap": compare_render(html, rendered),
         "core_web_vitals": fetch_crux(url, crux_key, timeout),
@@ -406,13 +499,18 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=25.0)
     ap.add_argument("--skip-render", action="store_true", help="跳過 Playwright 渲染比對")
     ap.add_argument("--skip-probe", action="store_true", help="跳過對目標站的實測請求")
+    ap.add_argument("--confirm", type=int, default=3, metavar="N",
+                    help="每個 bot 的探測次數(預設 3)。CDN 的 bot 偵測是機率性的,"
+                         "單次探測不可重現。請求數為 bot 數 × N,設 1 可換取速度,"
+                         "但等於接受判定不可重現。")
     ap.add_argument("--crux-key", default=None, help="CrUX API key(或設環境變數 CRUX_API_KEY)")
     args = ap.parse_args()
 
     import os
     key = args.crux_key or os.environ.get("CRUX_API_KEY")
 
-    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, key)
+    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, key,
+                   confirm=max(1, args.confirm))
 
     host = urlparse(args.url).netloc.replace(":", "_")
     out = Path(args.out) if args.out else Path(

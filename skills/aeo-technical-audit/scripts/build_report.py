@@ -64,11 +64,21 @@ def bot_verdict(row: dict) -> str:
     live = row.get("live", {})
     if row["declared_allowed"] is False:
         return tag("bad", "robots.txt 封鎖")
+
+    n, k = live.get("samples"), live.get("blocked_samples")
+    # 抽樣比例一律顯示,包含 0/3。這是報告裡唯一能重現的東西——
+    # 判定類別會在邊界翻轉(k==n 和 k<n 只差一個樣本),比例不會。
+    ratio = f"（{k}/{n} 次被擋）" if n and n > 1 else ""
+
     if live.get("blocked") is True:
-        return tag("bad", f"實測封鎖 · {live.get('reason','')}")
+        return tag("bad", f"實測封鎖 · {live.get('reason','')}{ratio}")
+    # 複驗結果不一致。這不是「放行」也不是「封鎖」,不能塞進其中一邊,
+    # 否則報告會把一個擲硬幣的結果印成是非題。
+    if live.get("consistent") is False:
+        return tag("warn", f"間歇性阻擋{ratio}")
     if live.get("blocked") is None:
         return tag("na", "未實測")
-    return tag("ok", "放行")
+    return tag("ok", f"放行{ratio}")
 
 
 def render(d: dict) -> str:
@@ -81,14 +91,23 @@ def render(d: dict) -> str:
         return [r for r in rows if r["declared_allowed"] is False or r.get("live", {}).get("blocked") is True]
 
     r_blocked = blocked(retrieval)
+    r_flaky = [r for r in retrieval if r.get("live", {}).get("consistent") is False]
     gap = d["render_gap"]
     sd = d["structured_data"]
+    # 舊版 JSON 沒有這個欄位,不能假設它一定在
+    static = d.get("static_content") or {}
 
     # KPI:只放能直接指回程式碼的數字,不做加權合成
     cov = gap.get("sentence_coverage")
+    reach = f"{len(retrieval)-len(r_blocked)-len(r_flaky)}/{len(retrieval)}"
+    if r_flaky:
+        reach += f" (+{len(r_flaky)} 間歇)"
     kpi = [
-        ("檢索型 Bot 放行", f"{len(retrieval)-len(r_blocked)}/{len(retrieval)}"),
-        ("靜態內容涵蓋率", f"{cov*100:.0f}%" if cov is not None else "未量測"),
+        ("檢索型 Bot 放行", reach),
+        # 這一格以前在 --skip-render 時是「未量測」,而那正是最需要示警的情況。
+        # 改用無條件量到的靜態主內容字數,任何模式下都有數字。
+        ("靜態主內容", f'{static.get("main_chars", "—")} 字元'),
+        ("靜態內容涵蓋率", f"{cov*100:.0f}%" if cov is not None else "需 Playwright"),
         ("結構化資料實體", str(sd["entity_count"])),
         ("JSON-LD 語法錯誤", str(len(sd["parse_errors"]))),
     ]
@@ -110,10 +129,33 @@ def render(d: dict) -> str:
     A('<p class="note">本報告不提供綜合分數。每個數字都對應一段可讀的量測程式碼，'
       '加權合成會讓結論無法被稽核，這正是同類工具最不被信任的地方。</p>')
 
+    # 空殼站的警語必須擋在所有數字前面。爬蟲拿得到 200 卻讀不到半個字時,
+    # 上面那格「放行 n/10」會被讀成好消息,而那是這份報告可能犯的最大的錯。
+    if static.get("state") == "empty":
+        A('<div class="card" style="border-color:var(--bad)">'
+          '<b>先看這一項：上面的「放行」不代表讀得到內容。</b><br>'
+          f'{esc(static.get("note",""))}<br>'
+          '狀態碼 200 只證明「連得上」。AI 爬蟲不執行 JavaScript，'
+          '對它們來說這個網址等同空白頁，因此爬蟲可達性那一節的綠燈'
+          '<b>在修好這件事之前沒有意義</b>。</div>')
+    elif static.get("state") == "thin":
+        A(f'<div class="card" style="border-color:var(--warn)">{esc(static.get("note",""))}</div>')
+
     # --- Bot ---
     A('<h2>一、AI 爬蟲可達性</h2>')
     A('<p class="note">分兩層看：<b>宣告層</b>是 robots.txt 寫了什麼，<b>實測層</b>是實際帶該 '
       'User-Agent 發請求拿到什麼。真實阻擋多半發生在 CDN 或 WAF，只看 robots.txt 會漏判。</p>')
+    conf = d.get("probe_confirmations", 1)
+    if conf > 1:
+        A(f'<p class="note">每個 bot 都探測 {conf} 次。CDN 的 bot 偵測是<b>機率性</b>的'
+          f'——同一個 User-Agent 間隔探測可能一次 403、一次 200——單次結果無法重現。'
+          f'因此每一格都附上「幾次被擋」。<b>比例才是可重現的部分</b>，'
+          f'判定類別在邊界（全擋 vs 部分擋）只差一個樣本就會翻面。'
+          f'標為<span class="tag warn">間歇性阻擋</span>者既不是放行也不是封鎖。</p>')
+    else:
+        A('<p class="note">本次每個 bot 只探測一次（<code>--confirm 1</code>）。'
+          'CDN 的機率性阻擋會讓單次結果無法重現，'
+          '<b>此模式下的判定不足以拿來對客戶下結論</b>。</p>')
     if not d["robots_txt_present"]:
         A('<div class="card">找不到 robots.txt（狀態 '
           f'{esc(d["robots_txt"]["status"])}）。依標準視為全部放行，但建議明確建立一份，'
@@ -141,7 +183,9 @@ def render(d: dict) -> str:
     A('<h2>二、SSR / CSR 渲染落差</h2>')
     if not gap.get("measured"):
         A(f'<div class="card">未量測：{esc(gap.get("reason",""))}<div class="note">'
-          '此項需要 Playwright。缺少時其餘檢測仍完整有效，不影響本報告其他結論。</div></div>')
+          '此項需要 Playwright，量的是「瀏覽器看得到、爬蟲看不到」的差額。'
+          f'缺少它時仍會量靜態主內容字數（本次 {esc(static.get("main_chars","—"))} 字元），'
+          '空殼站不會因此漏判；但無法得知被藏起來的內容有多少。</div></div>')
     else:
         A('<p class="note">Googlebot 會執行 JavaScript，但多數 AI 檢索型 bot 不會。'
           '因此「渲染後才出現的內容」對 AI 而言等同不存在。下方以句子為單位計算，'
@@ -206,7 +250,8 @@ def render(d: dict) -> str:
 
     A('<footer>本報告為單一時間點的快照。AI 引擎的回答具非決定性，'
       '單次量測無法代表趨勢；持續監測與競品引用佔比需要時序資料。<br>'
-      f'由開源工具 aeo-technical-audit 產出 · 方法論與已知限制見 METHODOLOGY.md</footer>')
+      f'由開源工具 aeo-technical-audit 產出 · 方法論與已知限制見 '
+      f'references/methodology.md</footer>')
     A('</div></body></html>')
     return "".join(P)
 
