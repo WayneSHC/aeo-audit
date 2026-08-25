@@ -1,6 +1,6 @@
 {
   "name": "aeo-audit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "AEO audit toolkit: measures whether AI search crawlers can reach and read a site, and how often a brand gets cited in AI answers. Auditable methodology, no black-box score. Reports are in Traditional Chinese.",
   "author": {
     "name": "Shih Hui Chi"
