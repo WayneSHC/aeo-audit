@@ -22,6 +22,7 @@ fixture 依據(2026-08 查核):
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -140,6 +141,53 @@ GEMINI_NO_DOMAIN = {
 }
 
 
+RECORDED_DIR = ROOT / "tests" / "fixtures" / "engines"
+
+# 錄下來的真實回應要驗什麼。不能寫死答案內容——那是模型生成的,每次都不同。
+# 能驗的是**結構不變量**:抽得出答案、引用是網址、不透明的轉址網域沒有混進來。
+# 這些正是手寫 fixture 驗不到的部分,因為手寫 fixture 的形狀是我們自己假設的。
+RECORDED_ADAPTERS = {
+    "perplexity": ("ask_perplexity", "sonar"),
+    "openai": ("ask_openai", "gpt-4.1"),
+    "gemini": ("ask_gemini", "gemini-2.5-flash"),
+}
+
+
+def check_recorded(c: "Checker") -> int:
+    """驗證真實錄製的回應。沒錄過就跳過,不算失敗——錄製需要 API key,CI 跑不了。"""
+    found = 0
+    for name, (fn_name, model) in RECORDED_ADAPTERS.items():
+        path = RECORDED_DIR / f"{name}.json"
+        if not path.exists():
+            continue
+        found += 1
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        m, _ = load_measure(payload)
+        r = getattr(m, fn_name)("q", "k", model, 10)
+
+        c.false(f"[真實 {name}] 解析未回報錯誤", "error" in r)
+        c.true(f"[真實 {name}] 抽得出非空答案",
+               isinstance(r.get("answer"), str) and r["answer"].strip())
+        c.true(f"[真實 {name}] citations 是清單", isinstance(r.get("citations"), list))
+        c.true(f"[真實 {name}] 每筆引用都是網址",
+               all(isinstance(u, str) and u.startswith("http") for u in r.get("citations", [])))
+
+        # 端到端:真實回應跑完整條 run_sample,確認不透明網域沒有混進 SoV。
+        # 這是 Gemini 轉址那個 bug 的實際危害面,必須用真實資料守住。
+        s = m.run_sample(name, "q", "k", model, 10, "example.com", ["Example"])
+        c.false(f"[真實 {name}] run_sample 未回報錯誤", "error" in s)
+        c.false(f"[真實 {name}] 不透明轉址網域沒有混進 SoV",
+                any(d in m.OPAQUE_DOMAINS for d in s.get("cited_domains", [])))
+        c.true(f"[真實 {name}] SoV 網域都不含 scheme 或路徑",
+               all("/" not in d for d in s.get("cited_domains", [])))
+
+        if name == "gemini":
+            c.true("[真實 gemini] 有回報 citation_domains", "citation_domains" in r)
+            c.false("[真實 gemini] 權威網域不是 vertexaisearch 轉址",
+                    any("vertexaisearch" in d for d in r.get("citation_domains", [])))
+    return found
+
+
 def main() -> int:
     c = Checker()
 
@@ -229,6 +277,15 @@ def main() -> int:
     s = m.run_sample("perplexity", "q", "k", "sonar", 10, "example.com", [])
     c.true("網路例外降級為單筆 error", "error" in s)
     c.true("error 保留例外型別", "RuntimeError" in s["error"])
+
+    # ---- 真實錄製的回應(有錄才驗) --------------------------------------
+    n = check_recorded(c)
+    if n:
+        print(f"含 {n} 個真實錄製的引擎回應")
+    else:
+        print("尚未錄製真實回應(tests/fixtures/engines/ 是空的)。"
+              "以上只驗證了『照官方文件的格式送進來時解析得對』,"
+              "驗不到文件與實作的落差。錄製方式見 tests/record_engine_fixtures.py。")
 
     print(f"通過 {c.passed} 項")
     for f in c.failed:
