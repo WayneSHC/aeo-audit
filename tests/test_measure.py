@@ -127,6 +127,32 @@ def main() -> int:
     c.eq("各引擎呼叫次數", est["calls_per_engine"], {"perplexity": 6, "gemini": 6})
     c.eq("預估金額", est["estimated_usd"], round(6 * 0.006 + 6 * 0.004, 2))
 
+    # ---- 金鑰過濾 -------------------------------------------------------
+    # 錯誤訊息會被寫進輸出 JSON,而那份 JSON 會被交給客戶、貼進 issue。
+    # httpx 的 HTTPStatusError 訊息實測會夾帶完整 URL(含 query string),
+    # 所以只要金鑰曾經出現在 URL 或標頭裡,就有機會流到那個檔案。
+    #
+    # 假金鑰一律用字串串接組出來,**不要寫成字面值**。validate_data.py 的金鑰外洩
+    # 掃描是逐檔正規表示式比對,寫成字面值會讓這支測試檔自己被判成外洩金鑰而
+    # 卡住 CI(這真的發生過)。串接後原始碼裡不存在符合金鑰形狀的字串,
+    # 但執行期的值仍然完整,測到的東西不打折。
+    fake_google = "AIza" + "Sy" + "B3xR7qP2mNvK8dL9wT4hJ6cF1gZ0aE5sQ"
+    fake_openai = "sk-" + "proj-" + "abcdefghij0123456789XYZ"
+    fake_pplx = "pplx-" + "abcdefghij0123456789XYZ"
+    fake_bearer = "abcdefghij0123456789XYZ"
+
+    leaky = ("HTTPStatusError: Client error '400' for url "
+             f"'https://generativelanguage.googleapis.com/v1beta/x?key={fake_google}'")
+    c.true("URL query 裡的金鑰被過濾", fake_google not in m.scrub(leaky))
+    c.true("過濾後仍看得出是什麼錯", "HTTPStatusError" in m.scrub(leaky))
+    c.true("OpenAI 金鑰被過濾", fake_openai not in m.scrub(f"Bad key: {fake_openai}"))
+    c.true("Perplexity 金鑰被過濾", fake_pplx not in m.scrub(f"Bad key: {fake_pplx}"))
+    c.true("Bearer 標頭裡的金鑰被過濾",
+           fake_bearer not in m.scrub(
+               "headers={'Authorization': 'Bearer " + fake_bearer + "'}"))
+    c.eq("沒有金鑰時原樣通過", m.scrub("ReadTimeout: The read operation timed out"),
+         "ReadTimeout: The read operation timed out")
+
     # ---- 報告 -----------------------------------------------------------
     print(f"通過 {c.passed} 項")
     for f in c.failed:

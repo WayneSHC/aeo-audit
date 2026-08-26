@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import sys
 from collections import Counter
@@ -145,7 +146,12 @@ def ask_openai(query: str, key: str, model: str, timeout: float) -> dict:
 def ask_gemini(query: str, key: str, model: str, timeout: float) -> dict:
     r = httpx.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        params={"key": key},
+        # key 走 header,不走 query string。放在 URL 裡的話,任何帶到 URL 的
+        # 例外訊息都會夾帶金鑰——實測 httpx.HTTPStatusError 的訊息長這樣:
+        #   "Client error '400' for url 'https://...?key=AIza...'"
+        # 而 run_sample() 的 catch-all 會把例外訊息寫進輸出 JSON,
+        # 那個檔案是要交給客戶的。金鑰不該有機會走到那裡。
+        headers={"x-goog-api-key": key},
         json={"contents": [{"parts": [{"text": query}]}],
               "tools": [{"google_search": {}}]},
         timeout=timeout,
@@ -170,6 +176,23 @@ def ask_gemini(query: str, key: str, model: str, timeout: float) -> dict:
     return {"answer": answer, "citations": cites, "citation_domains": domains}
 
 
+# 金鑰的形狀。錯誤訊息會被寫進輸出 JSON,而那個檔案會被交給客戶、貼進 issue,
+# 所以在寫出去之前一律過濾一次。這是防禦縱深:正常路徑已經不把金鑰放進 URL 了,
+# 但下一個人新增一個引擎、或是某個函式庫在例外裡夾帶請求細節時,這一層還在。
+SECRET_RE = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{16,}"
+    r"|pplx-[A-Za-z0-9]{16,}"
+    r"|AIza[A-Za-z0-9_\-]{20,}"
+    r"|(?<=key=)[A-Za-z0-9._\-]{16,}"
+    r"|(?<=Bearer )[A-Za-z0-9._\-]{16,})"
+)
+
+
+def scrub(text: str) -> str:
+    """把疑似金鑰換成佔位字串。寧可誤刪一段無害的長字串,也不要漏一把金鑰。"""
+    return SECRET_RE.sub("[REDACTED]", text)
+
+
 ENGINES = {
     "perplexity": {"fn": ask_perplexity, "env": "PERPLEXITY_API_KEY", "model": "sonar"},
     "openai":     {"fn": ask_openai,     "env": "OPENAI_API_KEY",     "model": "gpt-4.1"},
@@ -187,7 +210,7 @@ def run_sample(engine: str, query: str, key: str, model: str, timeout: float,
     try:
         res = cfg["fn"](query, key, model, timeout)
     except Exception as exc:
-        return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"error": scrub(f"{type(exc).__name__}: {exc}")}
     if "error" in res:
         return res
 
