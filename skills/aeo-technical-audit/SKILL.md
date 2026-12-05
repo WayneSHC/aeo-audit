@@ -54,7 +54,7 @@ python3 scripts/build_report.py <audit.json>
 
 ### 訓練型與檢索型爬蟲必須分開講
 
-`GPTBot`、`Google-Extended`、`ClaudeBot`、`CCBot` 這類是**訓練語料抓取**。擋掉它們**不會**降低 AI 可見度——那是版權與資料治理決策,該由法務與內容策略決定。
+`GPTBot`、`ClaudeBot`、`CCBot` 這類是**訓練語料抓取**。擋掉它們**不會**降低 AI 可見度——那是版權與資料治理決策,該由法務與內容策略決定。例外是 `Google-Extended`:它同樣歸訓練型、同樣該交給法務決定,但擋掉它也會讓內容退出 Gemini App 等 Google 生成式 AI 產品(搜尋除外)的 grounding。報告要講清楚這是取捨,不能說它不影響可見度;它不影響的是 Google 搜尋與 AI Overviews、AI Mode。
 
 `OAI-SearchBot`、`PerplexityBot`、`Claude-SearchBot`、`Googlebot` 這類是**即時檢索抓取**。擋掉才會真的讓品牌從 AI 答案裡消失。
 

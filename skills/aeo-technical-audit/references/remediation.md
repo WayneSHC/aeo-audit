@@ -24,9 +24,13 @@
 + Allow: /
 ```
 
-同時說明:是否要一併開放 `GPTBot`、`Google-Extended`、`ClaudeBot` 等**訓練型** bot,
+同時說明:是否要一併開放 `GPTBot`、`ClaudeBot` 等**訓練型** bot,
 是獨立的版權決策,與 AI 可見度無關,建議交由法務與內容策略判斷。
 不要把兩件事包成同一個建議。
+
+`Google-Extended` 也交給法務決定,但要多講一句:擋掉它,內容也會退出 Gemini App 等
+Google 生成式 AI 產品(搜尋除外)的 grounding;開放它,就等於同意 Google 拿內容訓練模型。
+這是取捨,兩邊的代價都要讓客戶知道。
 
 ## 實測層被 CDN / WAF 阻擋
 
