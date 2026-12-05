@@ -161,10 +161,13 @@ anything else as unverified.
 ## Three positions this tool takes
 
 **1. Training crawlers and retrieval crawlers are not the same thing.**
-Blocking `GPTBot` or `Google-Extended` — training crawlers — does **not** hurt your AI
+Blocking `GPTBot` or `ClaudeBot` — training crawlers — does **not** hurt your AI
 visibility. That is a copyright and data-governance decision. Blocking `OAI-SearchBot` or
 `PerplexityBot` — retrieval crawlers — does. Conflating the two is how you end up with advice
-like "allow GPTBot to improve AI visibility", which is simply wrong.
+like "allow GPTBot to improve AI visibility", which is simply wrong. A few tokens straddle
+both: `Google-Extended` controls Google's model training and also grounding in products such
+as the Gemini app (Search excluded). The tool still files it under training, and the
+interpretation spells out the visibility cost of blocking it.
 
 **2. robots.txt is a declaration; the CDN is the enforcement.**
 Real blocking usually happens at the CDN or WAF. This tool measures both layers and catches
