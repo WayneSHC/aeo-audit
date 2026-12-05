@@ -173,6 +173,11 @@ def main() -> int:
         # --- 降級路徑 ---
         c.eq("--skip-render 時渲染比對標為未量測", d["render_gap"]["measured"], False)
         c.eq("無 CrUX key 時標為不可用", d["core_web_vitals"]["available"], False)
+        # repo 版旁邊有 audit_extras.py,必須真的載入它。若匯入悄悄失敗,原因會變成
+        # 「此安裝不含選配模組」,plugin 使用者會在不知情下失去渲染比對與 CWV。
+        c.true("repo 版有載入 audit_extras(原因是缺 key,不是缺模組)",
+               "CRUX_API_KEY" in d["core_web_vitals"]["reason"],
+               d["core_web_vitals"]["reason"])
 
         print("\n[2] 報告產生器")
         rep = tmp / "static.html"

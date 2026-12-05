@@ -68,6 +68,11 @@ SKILL.md 負責告訴模型跑什麼、怎麼解讀、怎麼排優先序。計�
 - **降級優於失敗。** Playwright 裝不起來、API key 沒設、CrUX 沒資料——這些情況下要標明該項跳過並繼續，不要讓整趟稽核死掉。使用者第一次執行就失敗，就不會有第二次。
 - 註解寫**為什麼**，不寫做了什麼。`# 不用 networkidle:帶分析追蹤的網站永遠達不到 idle` 是好註解；`# 導覽到頁面` 不是。
 - 中文註解與文件用台灣繁體中文。
+- **Agensi 版由 `agensi/build.py` 從同一份程式組裝**,不要另存一份腳本。上架的腳本會被單獨放進暫存檔執行,
+  所以 `audit.py` 與 `compute_sov.py` 不能依賴同目錄的其他檔案(bot 清單在組裝時嵌入),
+  也不能執行外部程式或讀環境變數——需要這些的功能放在 `audit_extras.py`,只留在 plugin 版。
+  組裝時的檢查會擋下違規,`tests/test_agensi_build.py` 會把腳本單獨複製到空目錄實際跑一次。
+- Agensi 版的 SKILL.md 另寫在 `agensi/<slug>/SKILL.md`(英文、流程不同)。**改了判讀準則,兩邊都要改。**
 
 ## 五、跑測試
 
@@ -78,6 +83,8 @@ python3 tests/validate_data.py          # 資料與 skill 定義的靜態驗證
 python3 tests/test_audit.py             # 技術稽核的迴歸測試(不連外部網站)
 python3 tests/test_measure.py           # 可見度量測的統計層(引用率、SoV)
 python3 tests/test_engines.py           # 引擎回應的解析(用 fixture,不打真的 API)
+python3 tests/test_compute_sov.py       # 統計層與平台工具輸出的正規化
+python3 tests/test_agensi_build.py      # Agensi 套件組裝,並把腳本單獨拿出來跑
 python3 tests/test_audit.py --with-render   # 加測渲染落差,需要 Chromium
 ```
 

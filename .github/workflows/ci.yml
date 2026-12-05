@@ -54,6 +54,10 @@ jobs:
       - run: PYTHONHASHSEED=random python3 tests/test_measure.py
       # 引擎回應的解析。fixture 照各家官方文件的結構寫,不打真的 API。
       - run: python3 tests/test_engines.py
+      # 統計層與 Agensi 平台工具輸出的正規化(compute_sov.py,plugin 版與 Agensi 版共用)。
+      - run: python3 tests/test_compute_sov.py
+      # Agensi 套件:組裝規則、可重現性,以及腳本單獨放進空目錄能不能跑。
+      - run: python3 tests/test_agensi_build.py
 
   test-render:
     name: 渲染落差偵測

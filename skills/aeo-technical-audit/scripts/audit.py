@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -30,6 +29,36 @@ from protego import Protego
 
 HERE = Path(__file__).resolve().parent
 BOTS_FILE = HERE.parent / "data" / "ai-bots.json"
+
+# Agensi 版會把每支腳本單獨放進暫存檔執行,讀不到 data/。組裝時 agensi/build.py
+# 會把下面這一行換成 data/ai-bots.json 的內容;在 repo 裡它永遠是 None,改讀檔案。
+EMBEDDED_BOTS = None
+
+# 選配量測放在同目錄的 audit_extras.py:渲染探測要執行外部程式(Chromium),
+# CrUX 要讀 API key。這支腳本本身只對目標站發唯讀請求,兩件事都不做。
+# 找不到 audit_extras.py 時(例如 Agensi 版),兩項標為未量測並寫明原因,其餘檢測照常。
+# 只吞「這個模組不存在」;模組存在但裡面壞掉,必須照常報錯,不能被當成沒裝。
+try:
+    import audit_extras
+except ModuleNotFoundError as exc:
+    if exc.name != "audit_extras":
+        raise
+    audit_extras = None
+
+NO_EXTRAS_RENDER = ("此安裝不含選配模組 audit_extras.py,未執行 JavaScript 渲染比對。"
+                    "靜態主內容量測不受影響,CSR 空殼仍會被抓到。")
+NO_EXTRAS_CWV = ("此安裝不含選配模組 audit_extras.py,未查詢 CrUX。"
+                 "CWV 屬使用者體驗訊號,與 AI 檢索無直接因果關係。")
+
+
+def load_bots() -> dict:
+    if EMBEDDED_BOTS is not None:
+        return EMBEDDED_BOTS
+    try:
+        return json.loads(BOTS_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SystemExit(f"找不到 bot 清單 {BOTS_FILE}。audit.py 要放在 skill 目錄的 "
+                         f"scripts/ 底下,旁邊要有 data/ai-bots.json。") from None
 
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -339,44 +368,8 @@ def analyze_jsonld(parsed: dict, page_text: str) -> dict:
 
 
 # --------------------------------------------------------------------------
-# 渲染落差
+# 渲染落差(渲染本身由 audit_extras.run_render_probe 執行,這裡只做比對)
 # --------------------------------------------------------------------------
-
-def run_render_probe(url: str, timeout: float) -> dict:
-    """呼叫獨立的 Playwright 腳本。
-
-    刻意用 subprocess 隔離:Playwright 是安裝阻力最大的相依,
-    裝不起來時本工具其餘部分仍應完整可用,而不是整個失敗。
-    """
-    script = HERE / "render_probe.py"
-    try:
-        proc = subprocess.run(
-            ["uv", "run", "--script", str(script), url, "--timeout", str(timeout)],
-            capture_output=True, text=True, timeout=timeout * 3 + 90,
-        )
-    except FileNotFoundError:
-        return {"available": False, "reason": "找不到 uv,無法執行渲染探測"}
-    except subprocess.TimeoutExpired:
-        return {"available": False, "reason": "渲染探測逾時"}
-    if proc.returncode != 0:
-        # render_probe 以 JSON 回報錯誤,取出可讀的那一句就好。
-        # 原始 JSON 外殼進到報告裡對讀報告的人沒有任何幫助。
-        raw = (proc.stderr or "").strip()
-        reason = ""
-        for line in reversed(raw.splitlines()):
-            try:
-                reason = json.loads(line).get("error", "")
-                break
-            except json.JSONDecodeError:
-                continue
-        if not reason:
-            reason = " / ".join(raw.splitlines()[-2:]) or "未知錯誤"
-        return {"available": False, "reason": reason}
-    try:
-        return {"available": True, **json.loads(proc.stdout)}
-    except json.JSONDecodeError:
-        return {"available": False, "reason": "渲染探測回傳非 JSON"}
-
 
 def compare_render(static_html: str, rendered: dict) -> dict:
     """量兩件事,而不是一個比例。
@@ -409,44 +402,12 @@ def compare_render(static_html: str, rendered: dict) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Core Web Vitals(獨立呈現,不併入 AEO 判讀)
-# --------------------------------------------------------------------------
-
-def fetch_crux(url: str, api_key: str | None, timeout: float) -> dict:
-    if not api_key:
-        return {"available": False,
-                "reason": "未設定 CRUX_API_KEY,已跳過。CWV 屬使用者體驗訊號,與 AI 檢索無直接因果關係。"}
-    endpoint = "https://chromeuxreport.googleapis.com/v1/records:queryRecord"
-    try:
-        r = httpx.post(endpoint, params={"key": api_key},
-                       json={"url": url, "formFactor": "PHONE"}, timeout=timeout)
-    except httpx.HTTPError as exc:
-        return {"available": False, "reason": f"network-error: {exc}"}
-    if r.status_code == 404:
-        return {"available": False,
-                "reason": "CrUX 無此網址的真實使用者資料(流量不足),無法提供 field data。"}
-    if r.status_code != 200:
-        return {"available": False, "reason": f"CrUX API {r.status_code}: {r.text[:200]}"}
-
-    metrics = r.json().get("record", {}).get("metrics", {})
-    wanted = {"largest_contentful_paint": "LCP",
-              "interaction_to_next_paint": "INP",
-              "cumulative_layout_shift": "CLS"}
-    out = {}
-    for key, label in wanted.items():
-        m = metrics.get(key)
-        if m:
-            out[label] = {"p75": m.get("percentiles", {}).get("p75")}
-    return {"available": True, "source": "CrUX field data (p75, phone)", "metrics": out}
-
-
-# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 
 def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
           crux_key: str | None, confirm: int = 3) -> dict:
-    bots = json.loads(BOTS_FILE.read_text(encoding="utf-8"))
+    bots = load_bots()
     origin = origin_of(url)
 
     with httpx.Client(follow_redirects=True, timeout=timeout,
@@ -470,8 +431,16 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
     parsed = extract_jsonld(html)
     page_text = main_text(html)
 
-    rendered = {"available": False, "reason": "使用者以 --skip-render 跳過"} if skip_render \
-        else run_render_probe(url, timeout)
+    if skip_render:
+        rendered = {"available": False, "reason": "使用者以 --skip-render 跳過"}
+    elif audit_extras is None:
+        rendered = {"available": False, "reason": NO_EXTRAS_RENDER}
+    else:
+        rendered = audit_extras.run_render_probe(url, timeout)
+
+    # Core Web Vitals 獨立呈現,不併入 AEO 判讀
+    cwv = (audit_extras.fetch_crux(url, crux_key, timeout) if audit_extras is not None
+           else {"available": False, "reason": NO_EXTRAS_CWV})
 
     return {
         "tool": "aeo-technical-audit",
@@ -488,7 +457,7 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
         "static_content": assess_static_content(page_text),
         "structured_data": analyze_jsonld(parsed, page_text),
         "render_gap": compare_render(html, rendered),
-        "core_web_vitals": fetch_crux(url, crux_key, timeout),
+        "core_web_vitals": cwv,
     }
 
 
@@ -503,13 +472,11 @@ def main() -> int:
                     help="每個 bot 的探測次數(預設 3)。CDN 的 bot 偵測是機率性的,"
                          "單次探測不可重現。請求數為 bot 數 × N,設 1 可換取速度,"
                          "但等於接受判定不可重現。")
-    ap.add_argument("--crux-key", default=None, help="CrUX API key(或設環境變數 CRUX_API_KEY)")
+    ap.add_argument("--crux-key", default=None,
+                    help="CrUX API key(或設環境變數 CRUX_API_KEY;需要 audit_extras.py)")
     args = ap.parse_args()
 
-    import os
-    key = args.crux_key or os.environ.get("CRUX_API_KEY")
-
-    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, key,
+    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, args.crux_key,
                    confirm=max(1, args.confirm))
 
     host = urlparse(args.url).netloc.replace(":", "_")

@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""可見度量測的統計層:引用率、提及率、變異數、Share of Voice。
+
+只用標準函式庫,不連網路,不讀環境變數。兩個入口共用這一份:
+
+- measure.py(plugin 版):自己打 Perplexity / OpenAI / Gemini 的 API,
+  把每次回答交給這裡的 score_answer() 與 summarize()。
+- 命令列(Agensi 版):agent 透過平台工具取得回答、逐行存成 JSONL,
+  再用 `compute_sov.py score` 算數字。工具輸出的正規化也在這裡。
+
+方法論只能有一份實作。報告上的每個數字都從這裡出來,兩個版本才不會各算各的。
+
+Usage:
+  python3 compute_sov.py estimate --queries 20 --samples 3 \\
+      --price chatgpt=0.0037 --price perplexity=0.0026
+  python3 compute_sov.py score responses.jsonl --brand-domain example.com \\
+      --brand-names "Example,Example Inc" -o result.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import statistics
+import sys
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+# 低於這個採樣數,引用率只是擲幾次硬幣的結果。
+MIN_SAMPLES = 3
+
+# 轉址包裝網域。這些不是真正的引用來源,計入 Share of Voice 只會製造假第一名。
+# 出現在這裡代表該筆引用的真實來源抽不出來,寧可不計也不要記成 Google。
+OPAQUE_DOMAINS = {
+    "vertexaisearch.cloud.google.com",
+    "grounding-api-redirect.googleusercontent.com",
+}
+
+CAVEAT = (
+    "Proxy measurement. Answers were collected through API or tool calls, not from the "
+    "consumer apps a signed-in person uses. Those apps apply different system prompts, "
+    "retrieval pipelines, personalization and location, so these numbers are not what any "
+    "one user sees. Keep this caveat in every report built from these numbers."
+)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------
+# 網域
+# --------------------------------------------------------------------------
+
+def domain_of(url: str) -> str:
+    try:
+        host = urlparse(url).netloc.lower()
+    except ValueError:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host.split(":")[0]
+
+
+def domain_matches(cited: str, brand: str) -> bool:
+    """網域比對必須逐段對齊,不能用子字串。
+
+    用 `brand in cited` 會把 `myacme.com`、`acme.com.attacker.net` 都算成
+    acme.com 被引用,直接灌水引用率——而引用率是這支工具的頭號指標。
+    正確語意是「同一網域,或其子網域」。
+    """
+    if not cited or not brand:
+        return False
+    return cited == brand or cited.endswith("." + brand)
+
+
+def normalize_brand_domain(raw: str) -> str:
+    """把使用者可能貼進來的各種寫法收斂成純網域。
+
+    接受 example.com / www.example.com / https://www.example.com/path 等寫法。
+    """
+    s = raw.strip().lower()
+    if "//" in s:
+        return domain_of(s)
+    return domain_of("//" + s)
+
+
+def text_of(content) -> str:
+    """把回答內容收斂成字串。
+
+    Perplexity 的 content 可能是字串,也可能是 content chunk 陣列。
+    拿到陣列時若直接當字串用,下游 `.lower()` 會拋 AttributeError,
+    整批量測會在中途整個掛掉。
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+    return "" if content is None else str(content)
+
+
+# --------------------------------------------------------------------------
+# 單次回答 → 樣本
+# --------------------------------------------------------------------------
+
+def score_answer(answer, citations: list, brand_domain: str, brand_names: list[str],
+                 citation_domains: list[str] | None = None) -> dict:
+    answer = text_of(answer)
+    # 來源若自己給了權威網域(Gemini)就用它,否則從 URL 推。
+    raw = citation_domains if citation_domains is not None else [domain_of(u) for u in citations]
+    domains = [d for d in raw if d and d not in OPAQUE_DOMAINS]
+    lowered = answer.lower()
+    return {
+        "answer": answer,
+        "answer_chars": len(answer),
+        "citations": citations,
+        "cited_domains": domains,
+        # 三種狀態要分開記:被引用(有連結)、僅被提及(無連結)、完全未出現。
+        # 「提及但沒連結」是很常見也很可惜的狀態,合併統計會看不見。
+        "brand_cited": any(domain_matches(d, brand_domain) for d in domains),
+        "brand_mentioned": any(n.lower() in lowered for n in brand_names),
+    }
+
+
+# --------------------------------------------------------------------------
+# 樣本 → 統計
+# --------------------------------------------------------------------------
+
+def rank_domains(counter: Counter, top: int) -> list:
+    """次數相同時以網域名排序,讓輸出可重現。
+
+    `Counter.most_common()` 對同票數是依插入順序,而插入順序來自 `set` 的走訪,
+    那受 PYTHONHASHSEED 影響——同一份資料跑兩次會得到不同的競品排名。
+    對一個主打可稽核的工具來說,這種不穩定不能留。
+    """
+    return [list(x) for x in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
+
+
+def summarize(samples: list[dict]) -> dict:
+    ok = [s for s in samples if "error" not in s]
+    if not ok:
+        return {"usable_samples": 0, "errors": [s["error"] for s in samples][:3]}
+    cited = [1 if s["brand_cited"] else 0 for s in ok]
+    mentioned = [1 if s["brand_mentioned"] else 0 for s in ok]
+    return {
+        "usable_samples": len(ok),
+        "failed_samples": len(samples) - len(ok),
+        "citation_rate": round(sum(cited) / len(ok), 3),
+        "mention_rate": round(sum(mentioned) / len(ok), 3),
+        # 變異數是判斷「這次的變化是真的改善還是雜訊」的唯一依據。
+        "citation_stdev": round(statistics.pstdev(cited), 3) if len(ok) > 1 else 0.0,
+        "share_of_voice": rank_domains(
+            Counter(d for s in ok for d in set(s["cited_domains"])), 15),
+    }
+
+
+def overall_share_of_voice(results: list[dict], top: int = 25) -> list:
+    counter = Counter(
+        d for r in results for e in r["engines"].values()
+        for s in e["samples"] if "error" not in s for d in set(s["cited_domains"]))
+    return rank_domains(counter, top)
+
+
+def build_document(*, results: list[dict], brand_domain: str, brand_domain_input: str,
+                   brand_names: list[str], engines_used: dict, engines_skipped: dict,
+                   samples_per_query_per_engine: int, cost_estimate, caveat: str) -> dict:
+    return {
+        "tool": "aeo-visibility-check",
+        "schema_version": 1,
+        "measured_at": now_iso(),
+        "measurement_type": "proxy",
+        "measurement_caveat": caveat,
+        "brand_domain": brand_domain,
+        "brand_domain_input": brand_domain_input,
+        "brand_names": brand_names,
+        "engines_used": engines_used,
+        "engines_skipped": engines_skipped,
+        "samples_per_query_per_engine": samples_per_query_per_engine,
+        "cost_estimate": cost_estimate,
+        "overall_share_of_voice": overall_share_of_voice(results, 25),
+        "results": results,
+    }
+
+
+def estimate_cost(n_queries: int, samples: int, prices: dict[str, float]) -> dict:
+    """呼叫次數與費用。單價由呼叫端帶入(Agensi 版取自執行前的報價),不寫死在這裡。"""
+    per_engine = {e: n_queries * samples for e in prices}
+    usd = sum(per_engine[e] * p for e, p in prices.items())
+    out = {
+        "queries": n_queries,
+        "samples_per_query_per_engine": samples,
+        "price_per_call_usd": dict(prices),
+        "calls_per_engine": per_engine,
+        "total_calls": sum(per_engine.values()),
+        # 單次呼叫常常不到一美分,四捨五入到分位會把小規模試跑顯示成 0。
+        "estimated_usd": round(usd, 4),
+        "basis": "calls x per-call price as quoted before running; actual charges follow the platform's billing.",
+    }
+    if samples < MIN_SAMPLES:
+        out["warning"] = (f"{samples} sample(s) per query per engine has little statistical "
+                          f"meaning; use at least {MIN_SAMPLES}.")
+    return out
+
+
+# --------------------------------------------------------------------------
+# 工具輸出正規化(Agensi 版)
+#
+# 平台工具的輸出格式由各家提供者決定,而且會變。原則是「認得的就抽,
+# 認不得就明說」:認不得的回答記成失敗樣本並列出實際欄位,絕不當成
+# 「沒被提及」默默拉低引用率。
+# --------------------------------------------------------------------------
+
+# 答案文字的欄位,依優先序。answer 排在 answerMarkdown 前面:品牌提及比對的是字面,
+# markdown 記號不會讓它更準,只會多出雜訊。
+ANSWER_KEYS = ("answer", "text", "answerMarkdown", "answer_markdown", "markdown", "output_text")
+
+# 引用網址的欄位,依優先序。行內引用(citationPills)排第一:那是答案裡實際標出的
+# 來源,語意對應 measure.py 取 OpenAI url_citation 的做法。sources 是「查過的來源」,
+# 範圍較寬,只在沒有行內引用時才退回使用,並在樣本裡記下用的是哪個欄位。
+CITATION_KEYS = ("citationPills", "citations", "sources", "search_results", "references")
+
+# 平台或 MCP 常見的外殼。structuredContent 排在 content 前面:前者是物件本身,
+# 後者通常只是同一份物件序列化成的文字。
+WRAPPER_KEYS = ("structuredContent", "result", "output", "data", "response", "content")
+
+URL_KEYS = ("url", "link", "href", "uri")
+
+
+def _url_of(item) -> str | None:
+    if isinstance(item, dict):
+        item = next((item[k] for k in URL_KEYS if isinstance(item.get(k), str)), None)
+    if isinstance(item, str) and item.strip().lower().startswith(("http://", "https://")):
+        return item.strip()
+    return None
+
+
+def _citations(d: dict) -> tuple[list[str], str | None]:
+    for key in CITATION_KEYS:
+        items = d.get(key)
+        if isinstance(items, list):
+            urls = [u for u in (_url_of(x) for x in items) if u]
+            if urls:
+                return urls, key
+    return [], None
+
+
+def _block_text(value) -> str | None:
+    """MCP 的 content 區塊 [{"type": "text", "text": "..."}] 串成一個字串。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        texts = [x["text"] for x in value if isinstance(x, dict) and isinstance(x.get("text"), str)]
+        return "".join(texts) if texts else None
+    return None
+
+
+def _error_text(value) -> str:
+    if isinstance(value, dict):
+        value = value.get("message") or value.get("error") or json.dumps(value, ensure_ascii=False)
+    return str(value)[:300]
+
+
+def _json_container(text: str):
+    if not text.lstrip().startswith(("{", "[")):
+        return None
+    try:
+        inner = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return inner if isinstance(inner, (dict, list)) else None
+
+
+def parse_tool_response(payload, _depth: int = 0) -> dict:
+    """平台工具的原始輸出 → {answer, citations, citation_field} 或 {error}。"""
+    if _depth > 6:
+        return {"error": "tool output is nested too deeply to locate the answer"}
+
+    if isinstance(payload, str):
+        inner = _json_container(payload)
+        if inner is None:
+            return {"error": "tool output is plain text, not JSON, so the answer cannot be told "
+                             "apart from its citations; save the tool result exactly as returned"}
+        return parse_tool_response(inner, _depth + 1)
+
+    if isinstance(payload, list):
+        text = _block_text(payload)
+        if text is None:
+            return {"error": "tool output is a list without text blocks"}
+        return parse_tool_response(text, _depth + 1)
+
+    if not isinstance(payload, dict):
+        return {"error": f"unrecognized tool output type: {type(payload).__name__}"}
+
+    if payload.get("isError"):
+        detail = _block_text(payload.get("content")) or _error_text(payload)
+        return {"error": "tool reported an error: " + detail[:300]}
+
+    answers = [(k, payload[k]) for k in ANSWER_KEYS if isinstance(payload.get(k), str)]
+    if payload.get("error") and not answers:
+        return {"error": "tool reported an error: " + _error_text(payload["error"])}
+
+    for key, value in answers:
+        if not value.strip():
+            continue
+        # 有些外殼把整份 JSON 序列化後塞在 text 裡(MCP 文字區塊就是這樣),先拆開。
+        inner = _json_container(value)
+        if inner is not None:
+            return parse_tool_response(inner, _depth + 1)
+        urls, field = _citations(payload)
+        return {"answer": value, "citations": urls, "citation_field": field}
+    if answers:
+        return {"error": "tool returned an empty answer"}
+
+    for key in WRAPPER_KEYS:
+        if payload.get(key) not in (None, "", [], {}):
+            return parse_tool_response(payload[key], _depth + 1)
+
+    keys = ", ".join(sorted(map(str, payload))) or "(none)"
+    return {"error": f"could not find answer text in tool output (top-level keys: {keys})"}
+
+
+# --------------------------------------------------------------------------
+# JSONL → 結果
+# --------------------------------------------------------------------------
+
+class InputError(Exception):
+    """responses 檔本身有問題。這不是某次回答失敗,不能當成失敗樣本吞掉。"""
+
+
+def load_responses(path: Path) -> list[dict]:
+    records = []
+    with open(path, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise InputError(f"{path.name} line {n}: not valid JSON ({exc.msg})") from None
+            if not isinstance(rec, dict):
+                raise InputError(f"{path.name} line {n}: each line must be a JSON object")
+            for field in ("query", "engine"):
+                if not isinstance(rec.get(field), str) or not rec[field].strip():
+                    raise InputError(f"{path.name} line {n}: missing '{field}'")
+            records.append(rec)
+    if not records:
+        raise InputError(f"{path.name}: no records")
+    return records
+
+
+def _score_record(rec: dict, brand_domain: str, brand_names: list[str]) -> dict:
+    if rec.get("error"):
+        return {"error": _error_text(rec["error"])}
+    if "response" not in rec:
+        return {"error": "record has neither 'response' nor 'error'"}
+    parsed = parse_tool_response(rec["response"])
+    if "error" in parsed:
+        return parsed
+    sample = score_answer(parsed["answer"], parsed["citations"], brand_domain, brand_names)
+    if parsed["citation_field"]:
+        sample["citation_field"] = parsed["citation_field"]
+    return sample
+
+
+def score_records(records: list[dict], brand_domain: str, brand_names: list[str]) -> list[dict]:
+    rows: dict[str, dict] = {}
+    for rec in records:
+        query, engine = rec["query"].strip(), rec["engine"].strip()
+        row = rows.setdefault(query, {"query": query, "engines": {}})
+        cell = row["engines"].setdefault(engine, {"samples": []})
+        cell["samples"].append(_score_record(rec, brand_domain, brand_names))
+    for row in rows.values():
+        for cell in row["engines"].values():
+            cell["summary"] = summarize(cell["samples"])
+    return list(rows.values())
+
+
+# --------------------------------------------------------------------------
+# 命令列
+# --------------------------------------------------------------------------
+
+def _parse_price(text: str) -> tuple[str, float]:
+    name, sep, value = text.partition("=")
+    try:
+        price = float(value)
+    except ValueError:
+        price = -1.0
+    if not sep or not name.strip() or not math.isfinite(price) or price < 0:
+        raise argparse.ArgumentTypeError(f"expected ENGINE=USD_PER_CALL, got {text!r}")
+    return name.strip(), price
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="Score collected AI answers for brand citation, mention and share of voice.")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    es = sub.add_parser("estimate", help="count calls and cost before collecting answers")
+    es.add_argument("--queries", type=int, required=True, help="number of queries")
+    es.add_argument("--samples", type=int, default=MIN_SAMPLES,
+                    help=f"samples per query per engine (default {MIN_SAMPLES})")
+    es.add_argument("--price", type=_parse_price, action="append", required=True,
+                    metavar="ENGINE=USD", help="per-call price for one engine; repeat per engine")
+
+    sc = sub.add_parser("score", help="score a JSONL file of collected answers")
+    sc.add_argument("responses", help="JSONL, one object per answer: query, engine, and "
+                                      "response (the tool output as returned) or error")
+    sc.add_argument("--brand-domain", required=True, help="e.g. example.com")
+    sc.add_argument("--brand-names", default="",
+                    help="comma-separated brand names and aliases used to detect mentions")
+    sc.add_argument("-o", "--out", default=None, help="output JSON path")
+
+    args = ap.parse_args(argv)
+
+    if args.command == "estimate":
+        if args.queries < 1 or args.samples < 1:
+            ap.error("--queries and --samples must be at least 1")
+        print(json.dumps(estimate_cost(args.queries, args.samples, dict(args.price)), indent=2))
+        return 0
+
+    try:
+        records = load_responses(Path(args.responses))
+    except (InputError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    brand_domain = normalize_brand_domain(args.brand_domain)
+    if not brand_domain:
+        print(f"error: cannot read a domain from {args.brand_domain!r}", file=sys.stderr)
+        return 2
+    brand_names = [n.strip() for n in args.brand_names.split(",") if n.strip()]
+    if not brand_names:
+        print("warning: no --brand-names given, so every mention_rate will be 0", file=sys.stderr)
+
+    results = score_records(records, brand_domain, brand_names)
+    tools: dict[str, set] = {}
+    for rec in records:
+        tools.setdefault(rec["engine"].strip(), set()).add(str(rec.get("tool") or "").strip())
+    engines_used = {e: ", ".join(sorted(t - {""})) or "unspecified" for e, t in tools.items()}
+    max_samples = max(len(c["samples"]) for r in results for c in r["engines"].values())
+
+    doc = build_document(
+        results=results, brand_domain=brand_domain, brand_domain_input=args.brand_domain,
+        brand_names=brand_names, engines_used=engines_used, engines_skipped={},
+        samples_per_query_per_engine=max_samples, cost_estimate=None, caveat=CAVEAT)
+
+    out = Path(args.out) if args.out else Path(
+        f"aeo-visibility-{brand_domain}-{datetime.now().strftime('%Y%m%d')}.json")
+    out.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    for r in results:
+        for engine, cell in r["engines"].items():
+            s = cell["summary"]
+            print(f"{engine:11} cited {s.get('citation_rate', '-')}  mentioned "
+                  f"{s.get('mention_rate', '-')}  usable {s['usable_samples']}/"
+                  f"{len(cell['samples'])}  {r['query'][:50]}", file=sys.stderr)
+    print(str(out.resolve()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
