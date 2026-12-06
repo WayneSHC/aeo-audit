@@ -188,6 +188,11 @@ def main() -> int:
         c.true("報告產生成功且非空", len(html) > 3000, f"{len(html)} bytes")
         c.true("報告分開呈現檢索型與訓練型",
                "檢索型" in html and "訓練型" in html)
+        # 訓練型通常不影響可見度,但 Google-Extended 例外:它也控制 Gemini App 等產品的
+        # grounding。標題一概寫「擋掉不影響可見度」,報告就會和資料、SKILL.md 矛盾。
+        c.true("訓練型標題不再一概宣稱擋掉不影響可見度", "擋掉不影響可見度" not in html)
+        c.true("報告寫出 Google-Extended 的可見度代價",
+               "Google-Extended" in html and "grounding" in html)
         c.true("報告未引入綜合評分", "不提供綜合分數" in html)
         c.true("報告支援深色模式", "prefers-color-scheme" in html)
 

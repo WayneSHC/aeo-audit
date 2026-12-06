@@ -170,9 +170,13 @@ def render(d: dict) -> str:
           f'<td>{esc(b.get("live",{}).get("status") or "—")}</td></tr>')
     A('</table></div>')
 
-    A('<h3>訓練型 — 屬版權與資料治理決策，擋掉不影響可見度</h3>')
-    A('<p class="note">把這兩類混為一談，就會產生「建議開放 GPTBot 以提升 AI 可見度」這種錯誤建議。'
-      '開放與否應由法務與內容策略決定，不是 AEO 決定。</p>')
+    A('<h3>訓練型 — 屬版權與資料治理決策</h3>')
+    A('<p class="note">擋掉這類 bot 不會讓品牌從 AI 答案裡消失。'
+      '把這兩類混為一談，就會產生「建議開放 GPTBot 以提升 AI 可見度」這種錯誤建議。'
+      '開放與否應由法務與內容策略決定，不是 AEO 決定。'
+      '例外是 <code>Google-Extended</code>：擋掉它不影響 Google 搜尋與 AI Overviews，'
+      '但內容會退出 Gemini App 等 Google 生成式 AI 產品（搜尋除外）的 grounding。'
+      '這是取捨，同樣交由法務決定。</p>')
     A('<div class="scroll"><table><tr><th>Bot</th><th>廠商</th><th>判定</th></tr>')
     for b in training:
         A(f'<tr><td><code>{esc(b["ua"])}</code></td><td>{esc(b["vendor"])}</td>'
