@@ -41,7 +41,7 @@ compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**
 ### Summary
 
 ```
-Can AI crawlers really reach and read your page? Compares robots.txt with what your server actually returns to 20 AI bots.
+Can AI crawlers really reach and read your page? Compares robots.txt with what your server actually returns to 26 AI bots.
 ```
 
 ### Description
@@ -51,7 +51,7 @@ Most AI crawler checkers only read robots.txt. The blocks that actually hide a s
 
 This skill runs a small, readable script against one URL and reports:
 
-- **robots.txt vs. reality for 20 AI crawlers.** Each crawler is requested with its own user agent and compared with a normal browser. It catches 403s and 404s served only to bots, challenge pages, and pages cut down to a fraction of their content for bots.
+- **robots.txt vs. reality for 26 AI crawlers.** Each crawler is requested with its own user agent and compared with a normal browser. It catches 403s and 404s served only to bots, challenge pages, and pages cut down to a fraction of their content for bots.
 - **Intermittent blocking, measured honestly.** CDN bot detection is often probabilistic, so each crawler is sampled 3 times and reported as k of N instead of a coin-flip yes or no.
 - **Retrieval and training crawlers kept apart.** Blocking GPTBot doesn't hide you from ChatGPT search. Blocking OAI-SearchBot does. The report never mixes them up.
 - **Empty-shell detection.** A page can return 200 to every bot and still give them almost no text if its content depends on JavaScript. This is flagged before any "allowed" count.
@@ -63,7 +63,7 @@ There's no composite score. Every number traces back to a readable line of the s
 
 **Requirements:** Python 3.10+ and network access to the audited site. uv is recommended (or pip install httpx protego beautifulsoup4). No API keys.
 
-**Network access:** the script contacts only the audited site, with at most 62 read-only GET requests, labelled as audit traffic. Nothing is sent anywhere else.
+**Network access:** the script contacts only the audited site, with at most 80 read-only GET requests, labelled as audit traffic. Nothing is sent anywhere else.
 
 **Limitations:** this edition doesn't compare JavaScript-rendered and static pages, though empty shells are still caught. It doesn't measure Core Web Vitals unless you run an attached page-speed tool. Each run is a snapshot.
 ```

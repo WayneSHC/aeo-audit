@@ -2,8 +2,9 @@
 """把 skills/ 裡的實作組裝成 Agensi 上架用的 ZIP(僅用標準函式庫,需要 Python 3.9+)。
 
 為什麼組裝而不另存一份:方法論只能有一份實作。套件裡的腳本就是 repo 裡那一份,
-組裝時只做一件事——把 data/ai-bots.json 嵌進 audit.py。Agensi 會把每支腳本
-單獨放進暫存檔執行,讀不到套件裡的其他檔案。
+組裝時只做兩件事:把 data/ai-bots.json 嵌進 audit.py(Agensi 會把每支腳本
+單獨放進暫存檔執行,讀不到套件裡的其他檔案),以及把 references/ 裡的
+markdown 連結轉成純文字(官方文件網址只留在 plugin 版)。
 
 SKILL.md 例外:Agensi 版是英文,流程也不同(不用 API key,改用平台工具),
 所以另寫在 agensi/<slug>/SKILL.md。判讀準則改了的話,兩邊都要改。
@@ -12,6 +13,7 @@ Agensi 規則(2026-12-05 查核)與這裡的對應檢查:
   單一頂層資料夾、根目錄有 SKILL.md、frontmatter 要有 name 與 description  → check_skill_md
   只交付文字檔;每個 listing 最多 200 個檔案、600 萬字元                  → check_package
   套件裡不得有平台外連結(GitHub、自己的網站、免費版、結帳頁)            → check_links
+    (references/ 的 [文字](網址) 先轉成純文字,其他寫法照樣擋)            → strip_links
   不得在套件裡推銷其他產品(兩個 listing 不互相提及)                       → check_package
   腳本邏輯建議 20 KB 以內(不含註解、docstring、嵌入的資料)                → logic_bytes
   安全掃描會看「執行外部程式」與「讀取機密環境變數」                        → FORBIDDEN_CODE
@@ -87,6 +89,10 @@ PLACEHOLDER_RE = re.compile(
     r"https://www\.(?:linkedin\.com|wikidata\.org|facebook\.com)/[\w/.-]*\.\.\.")
 # 沒有 scheme 也要擋的位址。
 FORBIDDEN_TERMS = ("github.com", "githubusercontent.com", "gitlab.com", "bitbucket.org")
+# references/ 是 plugin 版與 Agensi 版共用的。plugin 版要留官方文件網址,複核清單時才點得到;
+# Agensi 版不能有站外連結,所以組裝時只留連結文字。只轉 [文字](網址) 這一種寫法,
+# 裸網址、<網址>、圖片、參考式連結都不轉,留給 check_links 擋下,不會悄悄放過。
+MD_LINK_RE = re.compile(r"(?<!!)\[([^\]\n]+)\]\(https?://[^\s)]+\)", re.IGNORECASE)
 
 # 套件裡的腳本一律不做這幾件事。需要的功能(渲染探測、CrUX)留在 plugin 版的
 # audit_extras.py。純文字比對、連註解一起掃,比平台的掃描器更嚴,過得了這關才保險。
@@ -128,11 +134,17 @@ def embed_bots(source: str, data: dict) -> str:
     return out
 
 
+def strip_links(text: str) -> str:
+    """把 [文字](網址) 換成「文字」。"""
+    return MD_LINK_RE.sub(r"\1", text)
+
+
 def assemble(spec: dict) -> dict[str, str]:
     try:
         files = {"SKILL.md": Path(spec["skill_md"]).read_text(encoding="utf-8")}
         for rel, src in spec["files"].items():
-            files[rel] = Path(src).read_text(encoding="utf-8")
+            text = Path(src).read_text(encoding="utf-8")
+            files[rel] = strip_links(text) if rel.startswith("references/") else text
     except UnicodeDecodeError as exc:
         raise BuildError(f"not UTF-8 text: {exc}") from None
     if spec.get("embed_bots"):

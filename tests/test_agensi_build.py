@@ -9,7 +9,8 @@
 3. 組裝進去的腳本**單獨一支**也能跑。Agensi 把每支腳本放進暫存檔執行,
    讀不到套件裡的其他檔案,所以這裡把腳本單獨複製到空目錄去跑,
    而不是在 repo 裡跑——在 repo 裡跑永遠找得到 data/,測不出問題。
-4. 方法論只有一份實作:套件裡的腳本和 repo 裡的是同一份,只差嵌入的資料。
+4. 方法論只有一份實作:套件裡的腳本和 repo 裡的是同一份,只差嵌入的資料;
+   references 只差 markdown 連結轉成純文字。
 
 第 [3] 段會起本地 fixture 伺服器(沿用 test_audit.py 的),需要能綁定本機埠。
 """
@@ -138,13 +139,43 @@ def check_rules(c: Checker, b) -> None:
         errors = b.build_all(tmp / "out", listing)
         c.true("腳本讀環境變數時組裝失敗", any("environ" in e for e in errors))
 
+        # references/ 與 plugin 版共用,plugin 版保留官方文件網址方便複核。
+        # 組裝時只留連結文字;其他寫法的網址照樣擋,SKILL.md 與腳本裡的連結也不轉。
+        script.write_text("print('hi')\n", encoding="utf-8")
+        ref = tmp / "sources.md"
+        ref.write_text("Sources: [OpenAI crawlers](https://developers.openai.com/api/docs/bots).\n",
+                       encoding="utf-8")
+        listing["demo-skill"]["files"]["references/sources.md"] = ref
+        errors = b.build_all(tmp / "out", listing)
+        c.eq("references 的 markdown 連結不會讓組裝失敗", errors, [])
+        built = tmp / "out" / "demo-skill" / "references" / "sources.md"
+        c.eq("套件裡的 references 只留連結文字",
+             built.read_text(encoding="utf-8") if built.exists() else None,
+             "Sources: OpenAI crawlers.\n")
+
+        ref.write_text("Sources: https://developers.openai.com/api/docs/bots\n", encoding="utf-8")
+        errors = b.build_all(tmp / "out", listing)
+        c.true("references 的裸網址照樣擋下", any("developers.openai.com" in e for e in errors))
+
+        ref.write_text("Sources: none.\n", encoding="utf-8")
+        skill.write_text(good.replace("# Demo", "# Demo\n\n[Full version](https://shop.test/x)"),
+                         encoding="utf-8")
+        errors = b.build_all(tmp / "out", listing)
+        c.true("SKILL.md 的 markdown 連結不轉,照樣擋下", any("shop.test" in e for e in errors))
+
+    c.eq("連結文字保留、網址拿掉",
+         b.strip_links("見 [OpenAI 文件](https://developers.openai.com/api/docs/bots)。"),
+         "見 OpenAI 文件。")
+    c.true("圖片連結不轉,照樣擋下", b.check_links(b.strip_links("![logo](https://cdn.test/a.png)")))
+    c.true("<網址> 寫法不轉,照樣擋下", b.check_links(b.strip_links("<https://shop.test/x>")))
+
 
 def run_build(out: Path) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(BUILD), "--out", str(out)],
                           capture_output=True, text=True, timeout=120)
 
 
-def check_packages(c: Checker, out: Path, out2: Path) -> None:
+def check_packages(c: Checker, b, out: Path, out2: Path) -> None:
     print("\n[2] 套件結構")
     p = run_build(out)
     c.eq("組裝成功", p.returncode, 0)
@@ -183,6 +214,12 @@ def check_packages(c: Checker, out: Path, out2: Path) -> None:
     c.eq("compute_sov.py 與 repo 版逐位元相同",
          (out / "ai-answer-sov-sampler" / "scripts" / "compute_sov.py").read_bytes(),
          (VIS / "scripts" / "compute_sov.py").read_bytes())
+    for slug, spec in b.LISTINGS.items():
+        for rel, src in spec["files"].items():
+            if rel.startswith("references/"):
+                c.eq(f"{slug}: {rel} 與 repo 版只差連結轉成純文字",
+                     (out / slug / rel).read_text(encoding="utf-8"),
+                     b.strip_links(Path(src).read_text(encoding="utf-8")))
 
 
 def check_standalone(c: Checker, out: Path) -> None:
@@ -260,7 +297,7 @@ def main() -> int:
     check_rules(c, b)
     with tempfile.TemporaryDirectory() as tmp:
         out, out2 = Path(tmp) / "a", Path(tmp) / "b"
-        check_packages(c, out, out2)
+        check_packages(c, b, out, out2)
         if (out / "ai-crawler-block-finder.zip").exists():
             check_standalone(c, out)
 

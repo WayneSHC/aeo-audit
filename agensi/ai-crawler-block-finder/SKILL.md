@@ -1,6 +1,6 @@
 ---
 name: ai-crawler-block-finder
-description: Checks whether AI search crawlers can actually reach and read a web page. Compares what robots.txt declares with what the server really returns to 20 AI crawler user agents (OAI-SearchBot, ChatGPT-User, PerplexityBot, Claude-SearchBot, GPTBot, Google-Extended and more), and catches CDN or WAF blocks, intermittent bot challenges, pages thinned out only for bots, JavaScript-only empty shells and broken JSON-LD. Use when someone gives a URL and asks why ChatGPT or Perplexity can't find or cite their site, whether to allow GPTBot or OAI-SearchBot, or wants a technical AEO or GEO audit of a page.
+description: Checks whether AI search crawlers can actually reach and read a web page. Compares what robots.txt declares with what the server really returns to 26 AI crawler user agents (OAI-SearchBot, ChatGPT-User, PerplexityBot, Claude-SearchBot, GPTBot, Google-Extended and more), and catches CDN or WAF blocks, intermittent bot challenges, pages thinned out only for bots, JavaScript-only empty shells and broken JSON-LD. Use when someone gives a URL and asks why ChatGPT or Perplexity can't find or cite their site, whether to allow GPTBot or OAI-SearchBot, or wants a technical AEO or GEO audit of a page.
 ---
 
 # AI Crawler Block Finder
@@ -26,7 +26,7 @@ Finds out whether AI search engines can **reach** a page and **read** it. Most t
 `scripts/audit.py` contacts **only the site being audited**:
 
 - One GET for `/robots.txt` and one GET for the page, with a desktop browser user agent.
-- For each of the 20 AI crawlers that robots.txt does not already block: 3 GETs of the same page, 1.5 seconds apart, using that crawler's user-agent string plus the suffix `(+aeo-audit; open-source AEO auditor)`, so the site can tell these are audit requests. That's at most 62 requests in total. `--confirm 1` cuts it to at most 22, and `--skip-probe` sends only the first 2.
+- For each of the 26 AI crawlers that robots.txt does not already block: 3 GETs of the same page, 1.5 seconds apart, using that crawler's user-agent string plus the suffix `(+aeo-audit; open-source AEO auditor)`, so the site can tell these are audit requests. That's at most 80 requests in total. `--confirm 1` cuts it to at most 28, and `--skip-probe` sends only the first 2.
 - Nothing else. It contacts no other host, sends no telemetry, uploads nothing and reads no environment variables. The only file it writes is its JSON output.
 
 `scripts/build_report.py` makes no network requests at all.
@@ -50,7 +50,7 @@ uv run --script scripts/audit.py https://example.com/pricing -o audit.json
 | `--skip-probe` | Skip the per-crawler requests. Only robots.txt, content and JSON-LD are checked. |
 | `--timeout S` | Per-request timeout in seconds (default 25) |
 
-With the default settings a run takes one to two minutes. The script prints the path of the JSON file when it finishes.
+With the default settings the pauses between samples alone can add up to 78 seconds, on top of the time the site takes to answer up to 80 requests. Tell the user a run takes a few minutes. The script prints the path of the JSON file when it finishes.
 
 ### 3. Read the JSON
 
@@ -87,7 +87,7 @@ This edition does not measure Core Web Vitals. If the user asks for them and a p
 
 Getting one of these wrong is the fastest way to lose credibility with someone who knows the field.
 
-1. **Keep training crawlers and retrieval crawlers apart.** `GPTBot`, `Google-Extended`, `ClaudeBot`, `CCBot` and the other `purpose: training` crawlers collect training data. Blocking them does **not** reduce visibility in AI answers. That is a copyright and data-governance decision for legal and content owners. `OAI-SearchBot`, `ChatGPT-User`, `PerplexityBot`, `Claude-SearchBot`, `Googlebot` and the other `purpose: retrieval` crawlers fetch pages to answer questions. Blocking those is what makes a brand disappear from answers. Never recommend allowing GPTBot to improve AI visibility.
+1. **Keep training crawlers and retrieval crawlers apart.** `GPTBot`, `ClaudeBot`, `CCBot` and the other `purpose: training` crawlers collect training data. Blocking them does **not** reduce visibility in AI answers. That is a copyright and data-governance decision for legal and content owners. The exception is `Google-Extended`: it is also a training crawler and also a call for legal, but blocking it also takes the content out of grounding in Google's generative AI products outside Search, such as the Gemini app. Report that as a trade-off and never say it has no effect on visibility. What it doesn't affect is Google Search, AI Overviews and AI Mode. `OAI-SearchBot`, `ChatGPT-User`, `PerplexityBot`, `Claude-SearchBot`, `Googlebot` and the other `purpose: retrieval` crawlers fetch pages to answer questions. Blocking those is what makes a brand disappear from answers. Never recommend allowing GPTBot to improve AI visibility.
 2. **What robots.txt declares and what the server does are two different layers.** Report them separately. Two live findings deserve the top of the list, because they appear in no robots.txt and site owners rarely know about them:
    - Unequal treatment: the browser gets 200 and the crawler gets 403, 404 or a challenge page.
    - Thinned-out serving: the crawler gets less than 40% of the content the browser gets.

@@ -72,6 +72,7 @@ SKILL.md 負責告訴模型跑什麼、怎麼解讀、怎麼排優先序。計�
   所以 `audit.py` 與 `compute_sov.py` 不能依賴同目錄的其他檔案(bot 清單在組裝時嵌入),
   也不能執行外部程式或讀環境變數——需要這些的功能放在 `audit_extras.py`,只留在 plugin 版。
   組裝時的檢查會擋下違規,`tests/test_agensi_build.py` 會把腳本單獨複製到空目錄實際跑一次。
+  `references/` 可以照常用 `[文字](網址)` 連到官方文件,組裝時會轉成純文字;其他寫法的網址會被擋下。
 - Agensi 版的 SKILL.md 另寫在 `agensi/<slug>/SKILL.md`(英文、流程不同)。**改了判讀準則,兩邊都要改。**
 
 ## 五、跑測試
