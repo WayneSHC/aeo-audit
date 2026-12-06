@@ -143,14 +143,16 @@ def render(d: dict) -> str:
 
     # 空殼站的警語必須擋在所有數字前面。爬蟲拿得到 200 卻讀不到半個字時,
     # 上面那格「放行 n/10」會被讀成好消息,而那是這份報告可能犯的最大的錯。
-    if static.get("state") == "empty":
+    # 但本來就短的靜態頁不是空殼:爬蟲讀到的就是全部內容,不能說它「等同空白頁」。
+    # 舊版 JSON 沒有 likely_js_shell,沿用以前只看字數的判斷。
+    if static.get("state") == "empty" and static.get("likely_js_shell", True):
         A('<div class="card" style="border-color:var(--bad)">'
           '<b>先看這一項：上面的「放行」不代表讀得到內容。</b><br>'
           f'{esc(static.get("note",""))}<br>'
           '狀態碼 200 只證明「連得上」。AI 爬蟲不執行 JavaScript，'
           '對它們來說這個網址等同空白頁，因此爬蟲可達性那一節的綠燈'
           '<b>在修好這件事之前沒有意義</b>。</div>')
-    elif static.get("state") == "thin":
+    elif static.get("state") in ("empty", "thin"):
         A(f'<div class="card" style="border-color:var(--warn)">{esc(static.get("note",""))}</div>')
 
     # --- Bot ---

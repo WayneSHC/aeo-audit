@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>短靜態頁 Fixture</title>
+<!--
+  模擬本來就很短的純靜態頁面:沒有任何 <script>,內容只有幾句話。
+  2026-12-06 實跑 example.com 就是這種頁面(主內容 156 字元、沒有 JavaScript),
+  舊版卻把它判成 CSR 空殼、建議導入 SSR。沒有 JavaScript 的頁面不可能是
+  JavaScript 渲染出來的,爬蟲讀到的就是全部內容。
+-->
+<style>body { max-width: 40em; margin: 4em auto; font-family: sans-serif; }</style>
+</head>
+<body>
+<div>
+<h1>短靜態頁</h1>
+<p>這一頁本來就只有兩句話,而且沒有用到任何 JavaScript。</p>
+<p><a href="/index.html">回到首頁</a></p>
+</div>
+</body>
+</html>

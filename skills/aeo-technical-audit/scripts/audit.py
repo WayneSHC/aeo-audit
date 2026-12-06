@@ -283,14 +283,103 @@ def main_text(html: str) -> str:
     return norm_ws(node.get_text(" "))
 
 
-# 靜態主內容低於這個字數,就當作「爬蟲拿不到內容」。
-# 抓的是 CSR 空殼:主內容 0 字元、整頁只剩一句「請開啟 JavaScript」。
+# 靜態主內容的字數門檻。state 只說內容多寡,不說原因:CSR 空殼(0 字元、只剩一句
+# 「請開啟 JavaScript」)和本來就短的靜態頁都會落在 empty。是不是空殼,看下面的證據。
 # 值訂得比任何有內容的頁面都低,寧可漏報也不要把正常的短頁面誤判成空殼。
 EMPTY_MAIN_CHARS = 200
 THIN_MAIN_CHARS = 500
 
+# 「內容靠 JavaScript 才出現」的證據,只從靜態 HTML 找,每一條都對應報告裡的一個代號。
+# 常見框架的掛載點:React、Vue、Next.js、Nuxt、Gatsby、Svelte、Quasar,以及 Angular 的 <app-root>。
+MOUNT_IDS = ("root", "app", "__next", "__nuxt", "___gatsby", "svelte", "q-app")
+MOUNT_TAGS = ("app-root",)
+# 框架的資料區塊。伺服器端渲染的頁面同樣會有,所以只列出、不單獨成立。
+FRAMEWORK_MARKERS = ("__NEXT_DATA__", "self.__next_f", "__NUXT__", "__NUXT_DATA__",
+                     "__sveltekit", "__remixContext")
+ASKS_FOR_JS_RE = re.compile(
+    r"(?:enable|turn on|require|開啟|啟用|打開|允許).{0,20}javascript"
+    r"|javascript.{0,30}(?:enabled|required|disabled|停用)", re.IGNORECASE)
+# inline script 取得某個元素、再往裡面寫東西。只有目標是掛載點或主內容容器才算:
+# 追蹤碼(createElement 再 insertBefore)、把年份填進頁尾,寫入的都不是主內容。
+FILL_TARGET_RE = re.compile(r"""getElementById\(\s*["']([\w-]+)["']"""
+                            r"""|(?:querySelector|mount)\(\s*["']#([\w-]+)["']"""
+                            r"""|\bel\s*:\s*["']#([\w-]+)["']""")
+FILL_WRITE_RE = re.compile(
+    r"\.innerHTML\s*=|\.(?:appendChild|append|prepend|insertAdjacentHTML|replaceChildren)\s*\("
+    r"|\b(?:render|mount|hydrate|createRoot|hydrateRoot|createApp)\s*\(|\bnew\s+Vue\s*\(")
 
-def assess_static_content(page_text: str) -> dict:
+
+def runnable_script(tag) -> bool:
+    """瀏覽器會執行的 <script>。JSON-LD、JSON 資料區塊、模板都不算。"""
+    kind = (tag.get("type") or "").strip().lower()
+    return kind in ("", "module") or "javascript" in kind or "ecmascript" in kind
+
+
+def find_js_signals(html: str, page_text: str) -> tuple[list[str], int]:
+    """在靜態 HTML 裡找內容靠 JavaScript 渲染的證據。回傳 (證據代號, 可執行的 script 數)。"""
+    soup = BeautifulSoup(html, "html.parser")
+    scripts = soup.find_all("script")
+    runnable = [s for s in scripts if runnable_script(s)]
+    signals: list[str] = []
+
+    mounts = [(f"#{i}", soup.find(id=i)) for i in MOUNT_IDS]
+    mounts += [(f"<{t}>", soup.find(t)) for t in MOUNT_TAGS]
+    signals += [f"empty-mount:{label}" for label, node in mounts
+                if node is not None and not norm_ws(node.get_text(" "))]
+
+    if any("javascript" in n.get_text(" ").lower() for n in soup.find_all("noscript")):
+        signals.append("asks-for-js:noscript")
+    if ASKS_FOR_JS_RE.search(page_text):
+        signals.append("asks-for-js:text")
+
+    containers = set(MOUNT_IDS) | {n["id"] for n in soup.find_all(["main", "article"])
+                                   if n.get("id")}
+    for s in runnable:
+        code = s.string or ""
+        if not FILL_WRITE_RE.search(code):
+            continue
+        for m in FILL_TARGET_RE.finditer(code):
+            target = next(g for g in m.groups() if g)
+            hit = f"script-fills:#{target}"
+            if target in containers and hit not in signals:
+                signals.append(hit)
+
+    blob = " ".join(f'{s.get("id", "")} {s.string or ""}' for s in scripts)
+    signals += [f"framework-data:{k}" for k in FRAMEWORK_MARKERS if k in blob]
+    return signals, len(runnable)
+
+
+def static_note(state: str, chars: int, likely: bool, signals: list[str],
+                script_count: int) -> str:
+    """note 只在有證據時才說 CSR、才建議 SSR。沒有證據就照實說頁面短。"""
+    if state == "ok":
+        return f"靜態主內容 {chars} 個字元,爬蟲讀得到。"
+    head = (f"靜態 HTML 的主內容只有 {chars} 個字元。" if state == "empty"
+            else f"靜態主內容僅 {chars} 個字元,偏少。")
+    if likely:
+        evidence = f"HTML 裡有內容靠 JavaScript 渲染的證據({'、'.join(signals)})。"
+        if state == "empty":
+            return head + evidence + (
+                "AI 爬蟲不執行 JavaScript,這代表它們實質上讀不到任何內容——不論狀態碼是不是 200。"
+                "這是 CSR 單頁應用的典型樣子,修法是導入 SSR 或預先渲染。")
+        return head + evidence + (
+            "主內容可能有一部分要執行 JavaScript 才出現,重要的內容建議改用 SSR 或預先渲染輸出。")
+    if script_count == 0:
+        return head + (
+            "這一頁沒有任何可執行的 JavaScript,所以不是 CSR 空殼:爬蟲讀到的就是訪客看到的"
+            "全部內容,只是內容本來就少。希望這一頁被 AI 引用的話,需要的是更多內容,"
+            "導入 SSR 或預先渲染不會有幫助。")
+    frameworks = [s.split(":", 1)[1] for s in signals if s.startswith("framework-data:")]
+    hint = (f"頁面帶有 JavaScript 框架的資料區塊({'、'.join(frameworks)}),"
+            f"但伺服器端渲染的頁面也會有,不能據此判定。") if frameworks else ""
+    return head + (
+        f"頁面有 {script_count} 個 script,但 HTML 裡找不到內容靠 JavaScript 渲染的證據"
+        f"(空的掛載點、要求開啟 JavaScript 的訊息、把內容寫進主內容區的 script)。{hint}"
+        f"無法判定是 CSR 空殼,較可能是本來就短的頁面;用瀏覽器打開,"
+        f"看到的文字明顯比 {chars} 個字元多,才是渲染問題。")
+
+
+def assess_static_content(page_text: str, html: str) -> dict:
     """量爬蟲實際讀得到多少字。**無條件執行,不依賴 Playwright。**
 
     為什麼獨立成一項:原本只有 render_gap 會抓到 CSR 空殼,而那項需要
@@ -301,21 +390,27 @@ def assess_static_content(page_text: str) -> dict:
     「可達」和「讀得到東西」是兩件事。狀態碼 200 只證明前者。
     這個量測不需要任何額外相依,main_text() 本來就在算了,沒有理由讓
     最嚴重的失敗模式掛在一個可選相依上。
+
+    但「字少」也不等於「空殼」。2026-12-06 實跑 example.com:主內容 156 字元、
+    整頁沒有任何 <script>,舊版卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」。
+    所以 state 照舊只看字數,是不是 JavaScript 空殼另外看 likely_js_shell:
+    內容偏少、頁面有可執行的 script、而且找得到 framework-data 以外的證據,才成立。
     """
     chars = len(page_text)
+    signals, script_count = find_js_signals(html, page_text)
     if chars < EMPTY_MAIN_CHARS:
-        state, note = "empty", (
-            f"靜態 HTML 的主內容只有 {chars} 個字元。AI 爬蟲不執行 JavaScript,"
-            f"這代表它們實質上讀不到任何內容——不論狀態碼是不是 200。"
-            f"這通常是 CSR 單頁應用,修法是導入 SSR 或預先渲染。")
+        state = "empty"
     elif chars < THIN_MAIN_CHARS:
-        state, note = "thin", (
-            f"靜態主內容僅 {chars} 個字元,偏少。若這一頁本來就短可以忽略,"
-            f"否則要確認主要內容是不是靠 JavaScript 才出現。")
+        state = "thin"
     else:
-        state, note = "ok", f"靜態主內容 {chars} 個字元,爬蟲讀得到。"
+        state = "ok"
+    strong = [s for s in signals if not s.startswith("framework-data:")]
+    likely = state != "ok" and script_count > 0 and bool(strong)
     return {"main_chars": chars, "sentence_count": len(sentences(page_text)),
-            "state": state, "note": note,
+            "state": state,
+            "note": static_note(state, chars, likely, signals, script_count),
+            "likely_js_shell": likely, "js_app_signals": signals,
+            "script_count": script_count,
             "thresholds": {"empty": EMPTY_MAIN_CHARS, "thin": THIN_MAIN_CHARS}}
 
 
@@ -493,7 +588,7 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
         "robots_txt_present": robots["body"] is not None,
         "bots": declared,
         "probe_confirmations": 1 if skip_probe else confirm,
-        "static_content": assess_static_content(page_text),
+        "static_content": assess_static_content(page_text, html),
         "structured_data": analyze_jsonld(parsed, page_text),
         "render_gap": compare_render(html, rendered),
         "core_web_vitals": cwv,

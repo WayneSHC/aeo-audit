@@ -74,6 +74,16 @@ robots.txt 是站方**宣告**的規則;CDN 與 WAF 才是**實際執行**阻擋
 
 `declared_via` 有值,代表 robots.txt 沒點名這個 bot,宣告層改照它會遵循的另一個 bot 的規則判(Applebot 照 Googlebot)。報告要寫出來,否則站方不會懂,為什麼沒寫到 Applebot 它也被擋。
 
+### 可達不等於讀得到,短也不等於空殼
+
+狀態碼 200 只證明爬蟲拿到了回應。`static_content.state` 只看字數(`empty` 是不到 200 字元,`thin` 是不到 500 字元);內容少是不是 JavaScript 造成的,看另一個欄位:
+
+- `likely_js_shell` 是 `true`:靜態 HTML 裡有內容靠 JavaScript 渲染的證據,列在 `js_app_signals`,例如 `empty-mount:#root`(空的掛載點)、`asks-for-js:noscript`(要求開啟 JavaScript 的訊息)、`script-fills:#app`(inline script 把內容寫進去)。`state` 是 `empty` 時,不執行 JavaScript 的 AI 爬蟲實質上讀不到內容,不論狀態碼是不是 200。報告要先講這件事,擺在「放行 N/M」之前,否則會被讀成好消息;引用這些證據,修法是導入 SSR 或預先渲染。`state` 是 `thin` 時,主內容可能有一部分靠 JavaScript 才出現,重要的內容同樣建議這樣修。
+- `likely_js_shell` 是 `false`、`script_count` 是 0:這一頁不執行任何 JavaScript,爬蟲讀到的就是訪客看到的全部內容,只是頁面本來就短。不要說它是空殼,也不要建議 SSR 或預先渲染;希望它被 AI 引用的話,要補的是內容。
+- `likely_js_shell` 是 `false`、頁面有 script:兩邊都沒有證據。照實說頁面偏短;`js_app_signals` 有 `framework-data:` 開頭的項目時,說明這一頁用了 JavaScript 框架。有跑渲染比對就以 `render_gap` 為準;沒有的話,請使用者用瀏覽器打開比對,看到的文字明顯比 `main_chars` 多,才是渲染問題。
+
+只有 `likely_js_shell` 是 `true`,或渲染比對量到靜態抓不到的句子時,才建議 SSR 或預先渲染。
+
 ### 渲染落差要用句子講,不要只講比例
 
 `sentence_coverage` 比 `static_to_rendered_ratio` 更有意義,因為字元比例會被導覽列與頁尾稀釋。真正該給使用者看的是 `missing_samples`——那些是 AI 實際讀不到的句子,具體到可以指著說「這段話 ChatGPT 看不到」。
@@ -97,7 +107,7 @@ LCP / INP / CLS 是使用者體驗訊號。AI 檢索 bot 不執行互動、不�
 修復建議放在報告之後的對話裡,依這個順序排:
 
 1. 檢索型 bot 被擋(宣告層或實測層)——影響最大且通常最好修
-2. 渲染落差導致關鍵內容 AI 讀不到
+2. 渲染落差導致關鍵內容 AI 讀不到(`likely_js_shell` 是 `true`,或 `render_gap` 量到落差;只是頁面短不算)
 3. JSON-LD 語法錯誤(整塊會被忽略,等同不存在)
 4. 缺 Organization 實體或缺 `sameAs` 外部權威連結
 5. 結構化資料與可見內容不一致

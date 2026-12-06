@@ -176,6 +176,8 @@ def main() -> int:
         st = d["static_content"]
         c.eq("有內容的頁面判為 ok", st["state"], "ok")
         c.true("靜態主內容有字數", st["main_chars"] > 500, f"{st['main_chars']} 字元")
+        c.eq("有內容的頁面不判為 JavaScript 空殼", st.get("likely_js_shell"), False)
+        c.eq("JSON-LD 不算可執行的 script", st.get("script_count"), 0)
 
         # --- 結構化資料 ---
         sd = d["structured_data"]
@@ -240,6 +242,14 @@ def main() -> int:
              bot(ds, "OAI-SearchBot")["live"]["status"], 200)
         c.eq("狀態碼 200 不等於讀得到內容",
              bot(ds, "OAI-SearchBot")["live"]["blocked"], False)
+        # 字數少只說明內容少;要說它是 CSR 空殼、建議 SSR,得在 HTML 裡找到證據
+        c.eq("空殼判為可能是 JavaScript 空殼", sc.get("likely_js_shell"), True)
+        signals = sc.get("js_app_signals") or []
+        c.true("證據含空的掛載點 #app", "empty-mount:#app" in signals, repr(signals))
+        c.true("證據含要求開啟 JavaScript 的 noscript", "asks-for-js:noscript" in signals,
+               repr(signals))
+        c.true("證據含把內容塞進 #app 的 script", "script-fills:#app" in signals, repr(signals))
+        c.true("有證據時才建議 SSR", "SSR" in sc["note"], sc["note"])
 
         reps = tmp / "shell.html"
         subprocess.run([sys.executable, str(SCRIPTS / "build_report.py"),
@@ -252,8 +262,51 @@ def main() -> int:
         c.true("空殼警語出現在爬蟲可達性一節之前",
                shtml.index("不代表讀得到內容") < shtml.index("AI 爬蟲可達性"))
 
+        print("\n[4] 本來就短的靜態頁不能被說成 CSR 空殼")
+        # 2026-12-06 實跑 example.com:主內容 156 字元、沒有任何 JavaScript,舊版的 note
+        # 卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」,SKILL.md 也跟著建議 SSR。
+        # 字數門檻照舊(state 仍是 empty),但沒有 JavaScript 證據就不能說它是空殼。
+        # 這一段只看靜態內容,用 --skip-probe 省掉每個 bot 的實測請求。
+        fast = ["--skip-render", "--skip-probe"]
+        dsh = run_audit(f"{base}/short.html", tmp / "short.json", fast)
+        sh = dsh["static_content"]
+        c.eq("短頁面的字數判定不變(仍是 empty)", sh["state"], "empty")
+        c.eq("沒有 script 的短頁面不判為 JavaScript 空殼", sh.get("likely_js_shell"), False)
+        c.eq("沒有 script 的短頁面找不到任何 JavaScript 證據", sh.get("js_app_signals"), [])
+        c.eq("可執行的 script 數為 0", sh.get("script_count"), 0)
+        c.true("note 說明它不是 CSR 空殼", "不是 CSR 空殼" in sh["note"], sh["note"])
+        c.true("note 不建議導入 SSR", "修法是導入 SSR" not in sh["note"], sh["note"])
+
+        repsh = tmp / "short.html"
+        subprocess.run([sys.executable, str(SCRIPTS / "build_report.py"),
+                        str(tmp / "short.json"), str(repsh)],
+                       check=True, capture_output=True, timeout=120)
+        shhtml = repsh.read_text(encoding="utf-8")
+        c.true("報告不對短靜態頁示警「放行不代表讀得到內容」",
+               "不代表讀得到內容" not in shhtml, "短頁面被當成空殼示警")
+        c.true("報告仍寫出短頁面的 note", "不是 CSR 空殼" in shhtml)
+
+        # 真實的短頁面多半帶著追蹤碼,它們會改 DOM,但不是內容靠 JavaScript 才出現的證據
+        dsa = run_audit(f"{base}/short-analytics.html", tmp / "short-analytics.json", fast)
+        sa = dsa["static_content"]
+        c.eq("帶追蹤碼的短頁面字數判定不變(仍是 empty)", sa["state"], "empty")
+        c.eq("帶追蹤碼的短頁面數得到 2 個 script", sa.get("script_count"), 2)
+        c.eq("追蹤碼與填年份的 script 不算 JavaScript 證據", sa.get("js_app_signals"), [])
+        c.eq("帶追蹤碼的短頁面不判為 JavaScript 空殼", sa.get("likely_js_shell"), False)
+        c.true("帶追蹤碼的短頁面 note 不建議導入 SSR", "修法是導入 SSR" not in sa["note"],
+               sa["note"])
+
+        # csr.html 的 <main id="app"> 有一句靜態文字,內容靠 inline script 塞進 #app
+        dcs = run_audit(f"{base}/csr.html", tmp / "csr-static.json", fast)
+        cs = dcs["static_content"]
+        c.eq("csr.html 字數判定不變(仍是 empty)", cs["state"], "empty")
+        c.eq("csr.html 判為可能是 JavaScript 空殼", cs.get("likely_js_shell"), True)
+        c.true("csr.html 的證據是 script 把內容塞進 #app",
+               "script-fills:#app" in (cs.get("js_app_signals") or []),
+               repr(cs.get("js_app_signals")))
+
         if want_render:
-            print("\n[4] 渲染落差 (csr.html,需要 Chromium)")
+            print("\n[5] 渲染落差 (csr.html,需要 Chromium)")
             d2 = run_audit(f"{base}/csr.html", tmp / "csr.json", [])
             g = d2["render_gap"]
             c.eq("渲染比對有執行", g["measured"], True)
@@ -265,7 +318,7 @@ def main() -> int:
                    f"coverage={g['sentence_coverage']}")
             c.true("缺失範例含實際句子", bool(g["missing_samples"]))
         else:
-            print("\n[4] 渲染落差:略過(加 --with-render 啟用)")
+            print("\n[5] 渲染落差:略過(加 --with-render 啟用)")
 
     finally:
         srv.shutdown()

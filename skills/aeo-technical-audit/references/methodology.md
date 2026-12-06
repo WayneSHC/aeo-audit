@@ -67,7 +67,7 @@ k = N 與 k < N 只差一個樣本,類別必然在邊界翻面,但 k/N 本身是
 
 | 區間 | 判定 |
 | --- | --- |
-| < 200 字元 | `empty` — 爬蟲實質讀不到內容 |
+| < 200 字元 | `empty` — 主內容極少;是不是爬蟲讀不到的空殼,看 `likely_js_shell` |
 | < 500 字元 | `thin` — 偏少,需確認 |
 | 其餘 | `ok` |
 
@@ -81,6 +81,29 @@ k = N 與 k < N 只差一個樣本,類別必然在邊界翻面,但 k/N 本身是
 
 門檻的校準依據(2026-08-24,八個真實網站):有內容的首頁落在 910 至 10591 字元,
 純 CSR 空殼為 0 字元。門檻訂在這個分離帶內,寧可漏報也不誤判正常短頁面。
+
+**字數少不等於空殼**。`state` 只看字數;要說內容靠 JavaScript 才出現(CSR 空殼),
+另看 `likely_js_shell`。2026-12-06 實跑 `example.com`:主內容 156 字元、頁面沒有任何
+`<script>`,舊版卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」。沒有 JavaScript 的頁面
+不可能靠 JavaScript 渲染,這是錯誤的診斷。所以字數門檻照舊,另外在靜態 HTML 裡找證據:
+
+| 證據(`js_app_signals`) | 怎麼判 |
+| --- | --- |
+| `empty-mount:#root` | 常見框架的掛載點(`#root`、`#app`、`#__next`、`#__nuxt`、`#___gatsby`、`#svelte`、`#q-app`、`<app-root>`)存在而且沒有文字 |
+| `asks-for-js:noscript` | `<noscript>` 的文字提到 JavaScript |
+| `asks-for-js:text` | 主內容裡有「請開啟 JavaScript」「enable JavaScript」這類句子 |
+| `script-fills:#app` | inline script 用 `getElementById`、`querySelector` 等取得掛載點或主內容容器(`<main>`、`<article>`),再用 `innerHTML`、`appendChild`、`render` 等寫入 |
+| `framework-data:__NEXT_DATA__` | 框架的資料區塊(`__NEXT_DATA__`、`self.__next_f`、`__NUXT__`、`__NUXT_DATA__`、`__sveltekit`、`__remixContext`) |
+
+`likely_js_shell` 為 `true` 的條件:`state` 是 `empty` 或 `thin`、頁面至少有一個可執行的
+`<script>`(`script_count`,不含 JSON-LD 與 JSON 資料區塊),而且有前四種證據之一。
+
+`framework-data:` 只列出、不單獨成立:伺服器端渲染的 Next.js、Nuxt 頁面同樣帶著這些資料區塊,
+本來就短的 SSR 頁面不能因此被建議導入 SSR。追蹤碼(`createElement` 再 `insertBefore`)、
+把年份填進頁尾這類改 DOM 的程式不算證據,因為它們寫入的不是主內容。
+
+**已知限制**:這是從靜態 HTML 推斷,不是量測。打包後的 JavaScript 若自己建立掛載點、
+頁面又沒有其他跡象,會判成「沒有證據」而不是空殼(寧可漏報);這種情況要靠渲染比對。
 
 ### SSR / CSR 渲染落差
 
