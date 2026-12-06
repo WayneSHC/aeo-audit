@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VALID_PURPOSES = {"retrieval", "training"}
 VALID_IMPACTS = {"high", "medium", "low", "none"}
+VALID_ROBOTS_TXT = {"may_ignore"}
 
 # 不小心提交的金鑰。公開 repo 洩漏使用者或自己的 key 是不可逆的事故。
 SECRET_PATTERNS = [
@@ -105,7 +106,8 @@ def check_bots() -> None:
         ok(f"清單複核日 {reviewed}({age} 天前)")
 
     seen: set[str] = set()
-    n_retrieval = 0
+    fallbacks: dict[str, str] = {}
+    n_retrieval = n_ignore = 0
     for b in d.get("bots", []):
         ua = b.get("ua", "<未命名>")
         for field in ("ua", "vendor", "purpose", "impact"):
@@ -114,6 +116,14 @@ def check_bots() -> None:
         if ua in seen:
             err(f"{ua}: User-Agent 重複")
         seen.add(ua)
+
+        # 這兩個欄位會改變宣告層的判定。拼錯不會報錯,只會讓特例安靜地失效
+        if "robots_txt" in b:
+            if b["robots_txt"] not in VALID_ROBOTS_TXT:
+                err(f"{ua}: robots_txt 必須是 {VALID_ROBOTS_TXT},實得 {b['robots_txt']!r}")
+            n_ignore += 1
+        if "robots_fallback" in b:
+            fallbacks[ua] = b["robots_fallback"]
 
         purpose, impact = b.get("purpose"), b.get("impact")
         if purpose not in VALID_PURPOSES:
@@ -138,6 +148,12 @@ def check_bots() -> None:
     else:
         ok(f"{len(seen)} 個 bot,分類一致({n_retrieval} 檢索型 / "
            f"{len(seen) - n_retrieval} 訓練型)")
+
+    bad = [ua for ua, fb in fallbacks.items() if fb == ua or fb not in seen]
+    for ua in bad:
+        err(f"{ua}: robots_fallback 必須是清單裡另一個 bot 的 ua,實得 {fallbacks[ua]!r}")
+    if not bad:
+        ok(f"robots.txt 特例:{n_ignore} 個可能不理會,{len(fallbacks)} 個沒點名時改照其他 bot 的規則")
 
 
 def check_skills() -> None:

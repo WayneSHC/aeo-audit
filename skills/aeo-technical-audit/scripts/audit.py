@@ -122,12 +122,49 @@ def evaluate_declared(robots_body: str | None, target_url: str, bots: list[dict]
     out = []
     for b in bots:
         try:
-            allowed = parser.can_fetch(target_url, b["ua"])
+            token = rule_token(robots_body, b)
+            allowed = parser.can_fetch(target_url, token)
         except Exception as exc:  # 壞掉的 robots.txt 本身就是一個發現
             out.append({**b, "declared_allowed": None, "basis": f"parse-error: {exc}"})
             continue
-        out.append({**b, "declared_allowed": bool(allowed), "basis": "robots.txt"})
+        row = {**b, "declared_allowed": bool(allowed), "basis": "robots.txt"}
+        if token != b["ua"]:
+            # 報告要寫出來,否則站方看不懂 robots.txt 沒寫到的 bot 為什麼被判封鎖
+            row["declared_via"] = token
+        out.append(row)
     return out
+
+
+UA_LINE_RE = re.compile(r"^[ \t]*user[- ]?agent(?:[ \t]*:|[ \t]+)([^#\r\n]*)",
+                        re.IGNORECASE | re.MULTILINE)
+
+
+def has_own_group(robots_body: str, token: str) -> bool:
+    """robots.txt 有沒有套用到這個 bot 名稱的群組(* 不算)。
+
+    群組套不套用交給 protego 判斷,不自己比對:各版的規則不同(0.7 起只在
+    token 邊界比對),自己寫一套,結論會和宣告層的 can_fetch 對不上。
+    下面的網址只是給 protego 比對路徑用的佔位,不會連線。
+    """
+    for m in UA_LINE_RE.finditer(robots_body):
+        agent = m.group(1).strip()
+        if agent and agent != "*" and not Protego.parse(
+                f"User-agent: {agent}\nDisallow: /\n").can_fetch("https://example.com/", token):
+            return True
+    return False
+
+
+def rule_token(robots_body: str, bot: dict) -> str:
+    """宣告層拿哪個名字查 robots.txt。
+
+    有的 bot 官方明講:robots.txt 沒點名它、卻點名了另一個 bot 時,改照那個 bot
+    的規則(Applebot 照 Googlebot),而不是落到 * 群組。其他 bot 一律用自己的名字。
+    """
+    fallback = bot.get("robots_fallback")
+    if (fallback and not has_own_group(robots_body, bot["ua"])
+            and has_own_group(robots_body, fallback)):
+        return fallback
+    return bot["ua"]
 
 
 # --------------------------------------------------------------------------
@@ -419,8 +456,10 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
     declared = evaluate_declared(robots["body"], url, bots["bots"])
 
     for row in declared:
-        if skip_probe or row["declared_allowed"] is False:
-            # 宣告已擋就不必再實測,省請求也避免無謂打擾對方伺服器
+        # 宣告已擋就不必再實測,省請求也避免無謂打擾對方伺服器。例外是官方說可能
+        # 不理會 robots.txt 的 bot:robots.txt 擋不擋得住它,只有實測知道。
+        binding = row.get("robots_txt") != "may_ignore"
+        if skip_probe or (row["declared_allowed"] is False and binding):
             row["live"] = {"status": None, "blocked": None,
                            "reason": "skipped" if skip_probe else "declared-disallowed"}
         else:

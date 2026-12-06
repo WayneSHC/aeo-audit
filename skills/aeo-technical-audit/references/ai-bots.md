@@ -20,6 +20,17 @@
 同時控制模型訓練與 Gemini App 等產品的 grounding,擋掉會讓內容退出那些產品的回答,
 報告要講清楚這是取捨,不能只說「不影響可見度」。
 
+## robots.txt 不一定照字面套用的 bot
+
+資料裡有兩個選填欄位,處理「robots.txt 這樣寫,bot 不一定這樣做」的情況。只在官方文件明講時才加:
+
+- `"robots_txt": "may_ignore"`:官方說這個 bot 可能不理會 robots.txt,多半是使用者觸發的即時抓取
+  (目前是 ChatGPT-User、Perplexity-User、Meta-ExternalFetcher、Amzn-User)。robots.txt 寫了封鎖也不算數,
+  稽核照樣實測,報告的判定看實測層。站方真想擋,只能在 CDN/WAF 層處理。
+- `"robots_fallback": "<另一個 bot>"`:robots.txt 沒點名這個 bot、卻點名了指定的另一個 bot 時,
+  它改照那個 bot 的規則(目前只有 Applebot 照 Googlebot)。宣告層會模擬這一點,並在 `declared_via` 標明。
+  官方說法模糊的不加,例如 Amzn-SearchBot「比照其他搜尋 bot」沒說是哪一個,維持寫在 `note`。
+
 ## 維護方式
 
 `data/ai-bots.json` 的 `list_reviewed` 欄位是這份清單最後一次對照官方文件的日期。
@@ -45,8 +56,8 @@ Bot 名稱與用途變動頻繁,**建議每季複核一次**。這是本工具�
 | ByteDance | 找不到公開的官方文件,Bytespider 的描述只能依第三方觀察 |
 | Cohere | [Cohere Web Crawlers](https://docs.cohere.com/docs/cohere-web-crawlers):官方表示目前沒有爬網訓練用的 bot,所以清單不收 Cohere |
 
-複核時要確認四件事:名稱有沒有變、用途分類有沒有變、有沒有新增的檢索型 bot、
-官方文件有沒有搬家(Google、OpenAI、Perplexity 的爬蟲文件在 2025–2026 年都換過網址)。
+複核時要確認五件事:名稱有沒有變、用途分類有沒有變、有沒有新增的檢索型 bot、
+官方對 robots.txt 的遵守方式有沒有變(對應 `robots_txt`、`robots_fallback`)、官方文件有沒有搬家(Google、OpenAI、Perplexity 的爬蟲文件在 2025–2026 年都換過網址)。
 新增檢索型 bot 是最需要即時反應的一類。
 
 ### 查過但刻意不收的
@@ -56,8 +67,9 @@ Bot 名稱與用途變動頻繁,**建議每季複核一次**。這是本工具�
 - **AI 代理瀏覽器**:Google-Agent、Claude-Agent。它們代使用者操作網站(訂位、加入購物車),
   不是回答問題時的抓取。Google-Agent 屬於通常不理會 robots.txt 的 user-triggered fetcher;
   Claude-Agent 官方說它和 Anthropic 的 robots 分開管理,要用 UA 加官方 IP 清單在 CDN/WAF 層處理。
-  目前資料只有 retrieval / training 兩類,宣告層也會把 robots.txt 的封鎖誤算到它們頭上,
-  要先決定怎麼表示才收。
+  宣告層的問題已經能用 `robots_txt: may_ignore` 處理,不收的理由剩兩個:它們不是回答問題時的抓取,
+  資料也只有 retrieval / training 兩類;而且官方要用 IP 清單辨識,本工具的實測只換 User-Agent,
+  量不出 CDN 對真正代理的處置。
 - **廣告與連結預覽**:OAI-AdsBot、Meta-ExternalAds、AdIdxBot、FacebookExternalHit 等,
   不影響 AI 回答,也不是訓練。
 - **只抓使用者指定網址的工具**:Google-GeminiNotebook(原 Google-NotebookLM)、Diffbot-User。

@@ -63,8 +63,17 @@ def tag(cls: str, text: str) -> str:
 def bot_verdict(row: dict) -> str:
     live = row.get("live", {})
     if row["declared_allowed"] is False:
-        return tag("bad", "robots.txt 封鎖")
+        # robots.txt 沒點名這個 bot、改照另一個 bot 的規則時,要寫出依據,
+        # 否則站方會以為報告錯了:robots.txt 裡明明沒寫到它
+        via = f"（依 {row['declared_via']} 規則）" if row.get("declared_via") else ""
+        if row.get("robots_txt") != "may_ignore":
+            return tag("bad", f"robots.txt 封鎖{via}")
+        # 官方說可能不理會 robots.txt 的 bot,宣告層的封鎖不一定有效,判定看實測
+        return tag("warn", f"robots.txt 寫了封鎖，但這個 bot 可能不理會{via}") + " " + live_verdict(live)
+    return live_verdict(live)
 
+
+def live_verdict(live: dict) -> str:
     n, k = live.get("samples"), live.get("blocked_samples")
     # 抽樣比例一律顯示,包含 0/3。這是報告裡唯一能重現的東西——
     # 判定類別會在邊界翻轉(k==n 和 k<n 只差一個樣本),比例不會。
@@ -88,7 +97,10 @@ def render(d: dict) -> str:
     training = [b for b in bots if b["purpose"] == "training"]
 
     def blocked(rows):
-        return [r for r in rows if r["declared_allowed"] is False or r.get("live", {}).get("blocked") is True]
+        # 可能不理會 robots.txt 的 bot,robots.txt 的封鎖不算數,只看實測
+        return [r for r in rows
+                if (r["declared_allowed"] is False and r.get("robots_txt") != "may_ignore")
+                or r.get("live", {}).get("blocked") is True]
 
     r_blocked = blocked(retrieval)
     r_flaky = [r for r in retrieval if r.get("live", {}).get("consistent") is False]

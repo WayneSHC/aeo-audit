@@ -37,6 +37,8 @@ I have read the CLA Document and I hereby sign the CLA
 
 分類錯誤是這份資料唯一真正嚴重的錯誤，它會讓工具建議客戶「開放 GPTBot 以提升 AI 可見度」——那是錯的。官方說明本身模糊的 bot（例如 Amazonbot），請在 `note` 標明不確定，不要為了讓表格整齊而硬歸類。
 
+官方文件說某個 bot 可能不遵守 robots.txt 時，加上 `"robots_txt": "may_ignore"`；robots.txt 沒點名它時會改照另一個 bot 的規則（例如 Applebot 照 Googlebot），加上 `"robots_fallback"`。兩者都只在官方明講時才加，說明見 `references/ai-bots.md`。
+
 更新後請一併改 `list_reviewed` 日期。
 
 ### 2. 引擎轉接層的修復

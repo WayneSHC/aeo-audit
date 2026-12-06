@@ -26,7 +26,7 @@ Finds out whether AI search engines can **reach** a page and **read** it. Most t
 `scripts/audit.py` contacts **only the site being audited**:
 
 - One GET for `/robots.txt` and one GET for the page, with a desktop browser user agent.
-- For each of the 26 AI crawlers that robots.txt does not already block: 3 GETs of the same page, 1.5 seconds apart, using that crawler's user-agent string plus the suffix `(+aeo-audit; open-source AEO auditor)`, so the site can tell these are audit requests. That's at most 80 requests in total. `--confirm 1` cuts it to at most 28, and `--skip-probe` sends only the first 2.
+- For each of the 26 AI crawlers that robots.txt does not already block: 3 GETs of the same page, 1.5 seconds apart, using that crawler's user-agent string plus the suffix `(+aeo-audit; open-source AEO auditor)`, so the site can tell these are audit requests. The 4 crawlers whose vendors say they may ignore robots.txt are tested even when robots.txt blocks them. That's at most 80 requests in total. `--confirm 1` cuts it to at most 28, and `--skip-probe` sends only the first 2.
 - Nothing else. It contacts no other host, sends no telemetry, uploads nothing and reads no environment variables. The only file it writes is its JSON output.
 
 `scripts/build_report.py` makes no network requests at all.
@@ -56,7 +56,7 @@ With the default settings the pauses between samples alone can add up to 78 seco
 
 | Field | Meaning |
 |---|---|
-| `bots[]` | One entry per crawler: `ua`, `vendor`, `purpose` (`retrieval` or `training`), `impact`, `declared_allowed` (robots.txt verdict), `basis` |
+| `bots[]` | One entry per crawler: `ua`, `vendor`, `purpose` (`retrieval` or `training`), `impact`, `declared_allowed` (robots.txt verdict), `basis`. `robots_txt: may_ignore` marks crawlers whose vendors say they may ignore robots.txt. `declared_via` names the crawler whose robots.txt rules were applied instead (see rule 2). |
 | `bots[].live` | What the server really did: `status`, `blocked` (true / false / null), `reason`, `samples`, `blocked_samples`, `consistent` |
 | `robots_txt_present` | Whether robots.txt exists. A missing file means everything is allowed by default. |
 | `static_content` | `main_chars` and `state` (`ok` / `thin` / `empty`): how much text a crawler that does not run JavaScript actually gets |
@@ -91,6 +91,12 @@ Getting one of these wrong is the fastest way to lose credibility with someone w
 2. **What robots.txt declares and what the server does are two different layers.** Report them separately. Two live findings deserve the top of the list, because they appear in no robots.txt and site owners rarely know about them:
    - Unequal treatment: the browser gets 200 and the crawler gets 403, 404 or a challenge page.
    - Thinned-out serving: the crawler gets less than 40% of the content the browser gets.
+
+   robots.txt doesn't bind every crawler the same way. Two cases need care:
+   - `robots_txt: may_ignore` (ChatGPT-User, Perplexity-User, Meta-ExternalFetcher, Amzn-User): the vendor says the crawler may ignore robots.txt, so a Disallow for it is not a block. The script tests it anyway; report the `live` result. If the owner wants it blocked, robots.txt is not enough. It takes a CDN or WAF rule.
+   - `declared_via`: robots.txt doesn't name this crawler, so its verdict follows the crawler it falls back to (Applebot follows Googlebot's rules). Say so, or the owner won't understand why a crawler they never mentioned is blocked.
+
+   A live block can also be a false positive. The probe changes only the user agent, not the IP address, so a CDN that verifies crawlers by the vendor's IP ranges may block the probe and still let the real crawler through. When you report a live block, ask the owner to confirm it in the CDN's bot logs.
 3. **Intermittent blocking is its own finding.** `live.blocked: null` with `consistent: false` means the crawler was blocked in some samples and not others. Report it as k of N (`blocked_samples` of `samples`). Don't call it blocked or allowed. It is usually probabilistic bot detection at the CDN, not site policy. Suggest re-running later before acting on it.
 4. **Reachable is not the same as readable.** A 200 status only proves the crawler got a response. If `static_content.state` is `empty`, crawlers that don't run JavaScript see essentially nothing, whatever the status codes say. Lead the report with that, before any "N of M crawlers allowed" figure, or the report will read as good news. The usual fix is server-side rendering or pre-rendering. `thin` means check whether the main content only appears after JavaScript runs.
 5. **This edition does not compare rendered and static pages.** Say so in the report instead of guessing. Empty-shell detection (rule 4) still works, because it comes from the static HTML. Note that Googlebot renders JavaScript but most AI retrieval crawlers don't, so a page can rank in Google and still be invisible to AI search.
@@ -104,7 +110,7 @@ Getting one of these wrong is the fastest way to lose credibility with someone w
 
 Put the fixes after the findings, in this order. Each item states exactly what to change, never just "optimise".
 
-1. Retrieval crawlers blocked, by robots.txt or by the server. Biggest impact, and usually the easiest fix. Give robots.txt changes as a diff, and name the CDN or WAF rule to check for live blocks.
+1. Retrieval crawlers blocked, by robots.txt or by the server. A robots.txt Disallow for a `may_ignore` crawler doesn't count (rule 2). Biggest impact, and usually the easiest fix. Give robots.txt changes as a diff, and name the CDN or WAF rule to check for live blocks.
 2. Empty or thin static content: key content that only appears after JavaScript runs.
 3. JSON-LD syntax errors.
 4. Missing Organization entity, `@id` or `sameAs` links.

@@ -66,6 +66,14 @@ robots.txt 是站方**宣告**的規則;CDN 與 WAF 才是**實際執行**阻擋
 
 特別注意 `reason` 欄位裡的「差別待遇」與「疑似差別供稿」:瀏覽器 UA 拿到 200、bot 拿到 404 或只拿到十分之一的內容——這是最陰險的一種阻擋,因為它不會出現在任何 robots.txt 裡,站方通常根本不知情。抓到這種發現,把它排在建議清單第一位。
 
+實測封鎖也可能是誤報。探測只換 User-Agent,不換來源 IP;CDN 若用廠商的官方 IP 驗證 bot,可能擋下探測、卻放行真正的 bot。報告寫到實測封鎖時,要請站方對照 CDN 的 bot 日誌確認,不要直接斷言。
+
+### robots.txt 不一定管得到每個 bot
+
+`robots_txt` 是 `may_ignore` 的 bot(ChatGPT-User、Perplexity-User、Meta-ExternalFetcher、Amzn-User),官方說它們可能不理會 robots.txt。robots.txt 寫了封鎖,不能報成「已封鎖」:腳本照樣實測,判定看 `live`。客戶想擋它們的話,只改 robots.txt 不夠,要在 CDN/WAF 層處理。
+
+`declared_via` 有值,代表 robots.txt 沒點名這個 bot,宣告層改照它會遵循的另一個 bot 的規則判(Applebot 照 Googlebot)。報告要寫出來,否則站方不會懂,為什麼沒寫到 Applebot 它也被擋。
+
 ### 渲染落差要用句子講,不要只講比例
 
 `sentence_coverage` 比 `static_to_rendered_ratio` 更有意義,因為字元比例會被導覽列與頁尾稀釋。真正該給使用者看的是 `missing_samples`——那些是 AI 實際讀不到的句子,具體到可以指著說「這段話 ChatGPT 看不到」。

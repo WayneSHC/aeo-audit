@@ -133,6 +133,23 @@ def main() -> int:
         c.eq("未被 robots.txt 提及的 OAI-SearchBot 應放行",
              bot(d, "OAI-SearchBot")["declared_allowed"], True)
 
+        # --- 宣告層的例外:官方說可能不理會 robots.txt 的 bot ---
+        # robots.txt 擋不住它們。照舊跳過實測的話,報告會寫成已封鎖,
+        # CDN/WAF 那一層真正擋了沒有也看不到。
+        cu = bot(d, "ChatGPT-User")
+        c.eq("robots.txt 寫了封鎖 ChatGPT-User", cu["declared_allowed"], False)
+        c.eq("ChatGPT-User 標為可能不理會 robots.txt", cu.get("robots_txt"), "may_ignore")
+        c.true("可能不理會 robots.txt 的 bot 照樣實測", cu["live"].get("samples"), repr(cu["live"]))
+        c.eq("照樣實測的結果是放行", cu["live"]["blocked"], False)
+        c.eq("遵守 robots.txt 的 bot 被擋時仍不實測",
+             bot(d, "PerplexityBot")["live"]["reason"], "declared-disallowed")
+
+        # --- 宣告層的 fallback:robots.txt 沒點名 Applebot 時,Apple 改照 Googlebot 的規則 ---
+        ab = bot(d, "Applebot")
+        c.eq("Applebot 照 Googlebot 的規則判為封鎖", ab["declared_allowed"], False)
+        c.eq("寫明是依哪個 bot 的規則", ab.get("declared_via"), "Googlebot")
+        c.eq("沒有 fallback 的 bot 不帶 declared_via", bot(d, "OAI-SearchBot").get("declared_via"), None)
+
         # --- 爬蟲:實測層(只看 robots.txt 的工具抓不到這兩項) ---
         pu = bot(d, "Perplexity-User")["live"]
         c.eq("偵測到差別待遇 (404 vs 200)", pu["blocked"], True)
@@ -193,6 +210,21 @@ def main() -> int:
         c.true("訓練型標題不再一概宣稱擋掉不影響可見度", "擋掉不影響可見度" not in html)
         c.true("報告寫出 Google-Extended 的可見度代價",
                "Google-Extended" in html and "grounding" in html)
+
+        def row_of(page: str, ua: str) -> str:
+            part = page.split(f"<code>{ua}</code>", 1)
+            return part[1].split("</tr>", 1)[0] if len(part) == 2 else ""
+
+        cu_row = row_of(html, "ChatGPT-User")
+        c.true("ChatGPT-User 那一列寫明 robots.txt 的封鎖可能無效", "可能不理會" in cu_row, cu_row)
+        c.true("ChatGPT-User 那一列附上實測結果", "放行" in cu_row, cu_row)
+        ab_row = row_of(html, "Applebot")
+        c.true("Applebot 那一列寫明依 Googlebot 的規則", "依 Googlebot 規則" in ab_row, ab_row)
+        # 放行數只算真的擋住的:ChatGPT-User 實測放行,不能因為 robots.txt 寫了封鎖就扣掉
+        retr = [b for b in d["bots"] if b["purpose"] == "retrieval"]
+        really_blocked = {"PerplexityBot", "Googlebot", "Applebot", "Perplexity-User", "DuckAssistBot"}
+        reach = f"{len(retr) - len(really_blocked)}/{len(retr)}"
+        c.true("檢索型放行數只扣掉真的擋住的 bot", reach in html, reach)
         c.true("報告未引入綜合評分", "不提供綜合分數" in html)
         c.true("報告支援深色模式", "prefers-color-scheme" in html)
 

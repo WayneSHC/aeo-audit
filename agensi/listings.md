@@ -53,6 +53,7 @@ This skill runs a small, readable script against one URL and reports:
 
 - **robots.txt vs. reality for 26 AI crawlers.** Each crawler is requested with its own user agent and compared with a normal browser. It catches 403s and 404s served only to bots, challenge pages, and pages cut down to a fraction of their content for bots.
 - **Intermittent blocking, measured honestly.** CDN bot detection is often probabilistic, so each crawler is sampled 3 times and reported as k of N instead of a coin-flip yes or no.
+- **Crawlers that ignore robots.txt are tested anyway.** OpenAI and Perplexity say ChatGPT-User and Perplexity-User may fetch pages even when robots.txt blocks them, so a Disallow for them is never reported as a block.
 - **Retrieval and training crawlers kept apart.** Blocking GPTBot doesn't hide you from ChatGPT search. Blocking OAI-SearchBot does. The report never mixes them up.
 - **Empty-shell detection.** A page can return 200 to every bot and still give them almost no text if its content depends on JavaScript. This is flagged before any "allowed" count.
 - **JSON-LD checks.** Syntax errors (which make a block invisible), a missing Organization, @id or sameAs, and FAQ answers that don't match the visible text.

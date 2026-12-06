@@ -247,6 +247,10 @@ def check_standalone(c: Checker, out: Path) -> None:
             c.eq("用的是嵌入的 bot 清單", d["bot_list_reviewed"], bots["list_reviewed"])
             c.eq("宣告層判讀正常", bot["PerplexityBot"]["declared_allowed"], False)
             c.eq("差別待遇偵測正常", bot["Perplexity-User"]["live"]["blocked"], True)
+            c.true("嵌入的資料帶著 robots_txt 欄位(可能不理會的 bot 照樣實測)",
+                   bot["ChatGPT-User"]["live"].get("samples"))
+            c.eq("嵌入的資料帶著 robots_fallback 欄位(Applebot 照 Googlebot 規則)",
+                 bot["Applebot"].get("declared_via"), "Googlebot")
             c.eq("靜態主內容量測正常", d["static_content"]["state"], "ok")
             c.eq("沒有選配模組時渲染比對標為未量測", d["render_gap"]["measured"], False)
             c.true("渲染比對寫明是選配模組不在",
