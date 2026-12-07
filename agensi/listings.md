@@ -5,7 +5,7 @@
 套件一律用 `python3 agensi/build.py` 產生(輸出在 `dist/agensi/`)。不要手改 `dist/` 裡的檔案,
 那會繞過組裝時的檢查(外連、外部程式、環境變數、frontmatter、檔案大小)。
 
-價格、名稱、分類都是建議,最後由你決定。工具價格是 2026-12-05 查到的,上架前再確認一次。
+Listing B 的價格、名稱、分類都是建議,最後由你決定。工具價格是 2026-12-05 查到的,上架前再確認一次。
 
 ## 上架前必做(兩個 listing 共通)
 
@@ -26,17 +26,24 @@ compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**
 
 ---
 
-## Listing A:AI Crawler Block Finder(免費)
+## Listing A:AI Crawler Block Finder(免費,已上架)
+
+2026-12-06 上架:https://www.agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality
+
+這一節的英文內容是 2026-12-07 從 Agensi 公開頁同步回來的,就是上架中的版本。相容性說明、完整標籤和平台產生的欄位,
+公開頁沒顯示,取自同一頁內嵌的 listing 資料。在後台改了文案,這裡要跟著改;改了 skill 本身(SKILL.md、scripts/、references/),
+要重新組裝、上傳新版,再回頭對一次這裡的說法。
 
 | 欄位 | 內容 |
 |---|---|
 | 名稱 | AI Crawler Block Finder: robots.txt vs CDN reality |
 | skill name | `ai-crawler-block-finder` |
 | 價格 | 免費 |
-| 分類(建議) | SEO / Marketing |
-| 標籤 | aeo, geo, ai-search, robots-txt, crawler, seo, chatgpt, perplexity, json-ld, cloudflare |
-| 附加工具 | 選用:Strale「Page Speed Test」(US$0.0702/次)。只有使用者要求並同意報價時才會呼叫。工具在 live skill 裡實際跑過才有 +10% 排名加權。 |
+| 分類 | Marketing & SEO |
+| 相容性 | Universal(不限定 agent),另附 Compatibility Note |
+| 附加工具 | 沒有加。之後要加的話:Strale「Page Speed Test」(2026-12-05 查到 US$0.0702/次),只在使用者要求並同意報價時呼叫;工具在 live skill 裡實際跑過才有 +10% 排名加權。加了以後,Description 的 Limitations 要補回「除非用了附加的 page-speed 工具」那半句。 |
 | 需求 | Python 3.10+、能連到受測網站;建議裝 uv(或 `pip install httpx protego beautifulsoup4`)。不需要 API key。 |
+| 沒填 | Demo(範例輸入與輸出)、logo、截圖、影片、文件網址、支援方式。Demo 要貼一次真實執行的完整輸出,等在自己的網站實跑後再補,不編造。 |
 
 ### Summary
 
@@ -44,7 +51,31 @@ compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**
 Can AI crawlers really reach and read your page? Compares robots.txt with what your server actually returns to 26 AI bots.
 ```
 
+### What it does
+
+一行一格,共 6 格。
+
+```
+Requests your page as 26 AI crawlers and compares what robots.txt allows with what the server returns
+Samples each crawler 3 times and reports intermittent CDN or firewall blocking as k of N, not a yes or no
+Separates retrieval crawlers (OAI-SearchBot) from training crawlers (GPTBot) so you block the right one
+Flags JavaScript-only empty shells that return 200 but give bots almost no text
+Checks the hidden data search engines read for syntax errors, missing company details and mismatched FAQs
+Delivers a prioritized fix list with evidence, robots.txt changes as a diff and an optional HTML report
+```
+
+### Who it's for
+
+| Who they are | What they get | A request they could try |
+|---|---|---|
+| SEO and AEO consultants | A client-ready audit where every number traces back to a script, not a black-box score | Audit my client's pricing page for AI crawler access and list the top three fixes |
+| Marketers asking why ChatGPT never cites them | A plain answer on whether AI search crawlers are blocked, and what to change | Why can't Perplexity find our pricing page? |
+| Website owners worried about data scraping | See which AI training crawlers can reach your writing, kept apart from the search crawlers that bring visibility | Check which bots are allowed to train on my blog posts. |
+| Developers who run the CDN or firewall | Which bot rules block AI search crawlers, with the status codes as evidence | Check whether our CDN blocks OAI-SearchBot or PerplexityBot on our home page |
+
 ### Description
+
+公開頁的標題是 About this skill。
 
 ```markdown
 Most AI crawler checkers only read robots.txt. The blocks that actually hide a site from ChatGPT, Perplexity and Claude usually happen somewhere else: in the CDN or firewall, often for one bot and not another, and sometimes only part of the time.
@@ -66,7 +97,108 @@ There's no composite score. Every number traces back to a readable line of the s
 
 **Network access:** the script contacts only the audited site, with at most 80 read-only GET requests, labelled as audit traffic. Nothing is sent anywhere else.
 
-**Limitations:** this edition doesn't compare JavaScript-rendered and static pages, though empty shells are still caught. It doesn't measure Core Web Vitals unless you run an attached page-speed tool. Each run is a snapshot.
+**Limitations:** this edition doesn't compare JavaScript-rendered and static pages, though empty shells are still caught. It doesn't measure Core Web Vitals. Each run is a snapshot.
+```
+
+### Known limitations
+
+```
+Doesn't compare JavaScript-rendered and static pages, though empty shells are still caught. Doesn't measure Core Web Vitals. A default run takes a few minutes, and each run is a snapshot. It checks technical access, not how often AI answers cite you.
+```
+
+### Technical details
+
+```
+Two standalone Python scripts. scripts/audit.py collects the evidence and writes one JSON file. scripts/build_report.py turns that JSON into a single-file HTML report (Traditional Chinese) and makes no network requests.
+
+Run: uv run --script scripts/audit.py <URL> -o audit.json
+uv installs the three declared packages (httpx, protego, beautifulsoup4) into a throwaway environment. Without uv: python3 -m pip install httpx protego beautifulsoup4.
+
+Options: --confirm N sets requests per crawler (default 3); --skip-probe checks only robots.txt, content and JSON-LD; --timeout S sets the per-request timeout (default 25).
+
+Requests: one GET for /robots.txt, one GET for the page with a browser user agent, then up to 3 GETs per AI crawler, 1.5 seconds apart. At most 80 in total (28 with --confirm 1, 2 with --skip-probe). A default run takes a few minutes.
+
+No API keys, no environment variables, no telemetry. Needs an agent that can run shell commands and reach the network, such as Claude Code, Codex CLI, Cursor or Gemini CLI.
+```
+
+### Compatibility Note
+
+公開頁沒顯示。
+
+```
+Needs an agent that can run shell commands and reach the internet (Claude Code, Codex CLI, Cursor, Gemini CLI). Python 3.10+.
+```
+
+### Tags
+
+存了 14 個,公開頁只顯示前 8 個。前 4 個不在草稿裡,是平台加的;後 10 個是草稿的標籤。
+
+```
+marketing, research, marketing-seo, python, aeo, geo, ai-search, robots-txt, crawler, seo, chatgpt, perplexity, json-ld, cloudflare
+```
+
+### Requires 與權限
+
+| 欄位 | 上架值 |
+|---|---|
+| Requires | `Python 3.10+`、`Network access to the audited site` |
+| Optional | `uv (Python tool runner)` |
+| Tools | Terminal / Shell、Read Files、Write Files、Network Access,其他都沒勾 |
+| File Scopes | `*.json`、`*.html` |
+
+Note for buyers:
+
+```
+Only audit sites you own or are allowed to test. The script never changes the site.
+```
+
+Permissions notes:
+
+```
+Network access goes only to the site being audited: at most 80 read-only GET requests, labelled as audit traffic. It writes only its JSON output and, if asked, one HTML report.
+```
+
+### FAQ
+
+**Does it change anything on my site?**
+No. It only sends read-only GET requests and suggests changes, with robots.txt edits as a diff. A person decides what to apply.
+
+**Do I need API keys or an account?**
+No. It needs Python 3.10+ and network access to the site you audit.
+
+**Should I allow GPTBot so ChatGPT can find me?**
+GPTBot collects training data. Blocking it doesn't hide you from ChatGPT search; blocking OAI-SearchBot does. The report keeps the two apart.
+
+**Why is there no overall score?**
+A weighted score nobody can check turns the audit back into a black box. You get findings ordered by severity, each with its evidence.
+
+**Can a live block be a false positive?**
+Yes. The test changes only the user agent, not the IP address, so a CDN that verifies crawlers by IP may block the test and still let the real crawler through. Confirm live blocks in your CDN's bot logs.
+
+### 不是我們寫的欄位
+
+下面三個欄位存在 listing 資料裡,草稿沒有,公開頁也沒顯示。best_for 是平台自動產生的(資料裡有產生時間)。
+usage_example 拿 mysite.com 當例子,這是真的網域,不是保留給範例用的 example.com;後台能改的話,換成 example.com 或自己的網站。
+
+best_for:
+
+```
+Audits a URL’s robots.txt and responses from 26 AI crawlers, returning findings and fixes.
+```
+
+use_cases:
+
+```
+Identify why a site is missing from AI search engine citations
+Verify if a firewall is accidentally blocking legitimate AI retrieval bots
+Audit hidden data tags for syntax errors that confuse AI models
+Differentiate between AI training bots and AI search bots in site settings
+```
+
+usage_example:
+
+```
+Audit https://mysite.com to see if AI bots are blocked.
 ```
 
 ---
