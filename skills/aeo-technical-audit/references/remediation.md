@@ -24,9 +24,16 @@
 + Allow: /
 ```
 
-同時說明:是否要一併開放 `GPTBot`、`Google-Extended`、`ClaudeBot` 等**訓練型** bot,
+`ChatGPT-User` 這類官方說可能不理會 robots.txt 的 bot(資料標 `robots_txt: may_ignore`),
+Allow 只是表明立場;它們實際會不會被擋,看的是下一節的 CDN/WAF。
+
+同時說明:是否要一併開放 `GPTBot`、`ClaudeBot` 等**訓練型** bot,
 是獨立的版權決策,與 AI 可見度無關,建議交由法務與內容策略判斷。
 不要把兩件事包成同一個建議。
+
+`Google-Extended` 也交給法務決定,但要多講一句:擋掉它,內容也會退出 Gemini App 等
+Google 生成式 AI 產品(搜尋除外)的 grounding;開放它,就等於同意 Google 拿內容訓練模型。
+這是取捨,兩邊的代價都要讓客戶知道。
 
 ## 實測層被 CDN / WAF 阻擋
 
@@ -37,6 +44,13 @@ robots.txt 改了沒用,要動的是 CDN 設定。方向:
 3. 檢查是否有針對非瀏覽器 UA 的自訂規則或速率限制。
 4. 各家 AI 廠商多有公開的 IP 範圍,可用來做更精確的允許規則,
    比單純比對 User-Agent 安全(UA 可偽造)。
+
+## 想擋卻擋不住:不理會 robots.txt 的 bot
+
+客戶若基於版權或負載,想擋 `robots_txt: may_ignore` 的 bot,robots.txt 寫 Disallow 不夠,
+要在 CDN/WAF 依 User-Agent 加上廠商公開的 IP 範圍設規則。同時講清楚代價:這幾個都是使用者提問時
+觸發的即時抓取,擋掉之後,使用者在 ChatGPT、Perplexity 等產品裡貼上你的網址或問到相關問題時,
+AI 就讀不到你的頁面。
 
 ## 差別待遇 / 差別供稿
 

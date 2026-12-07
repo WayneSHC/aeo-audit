@@ -19,6 +19,8 @@
 
 - **宣告層**:`protego` 解析 robots.txt,對目標網址逐一 `can_fetch(url, ua)`。
   robots.txt 不存在時依標準視為放行,`basis` 標為 `no-robots-txt`。
+  robots.txt 沒點名某個 bot、卻點名了它會改照的另一個 bot 時(資料的 `robots_fallback`,
+  目前只有 Applebot 照 Googlebot),改用那個 bot 的規則判,並在 `declared_via` 標明。
 - **實測層**:帶該 bot 的 User-Agent(附加 `+aeo-audit` 識別後綴)發唯讀 GET,
   與瀏覽器 UA 的基準回應對照。判為封鎖的條件:
   - HTTP 401 / 403 / 429
@@ -56,7 +58,8 @@ k = N 與 k < N 只差一個樣本,類別必然在邊界翻面,但 k/N 本身是
 不足以拿來對客戶下結論。
 
 **其他限制**:只跑單一網址。地理封鎖需要多地點量測才能確認。
-宣告層已封鎖時不再實測,以免無謂打擾對方伺服器。
+宣告層已封鎖時不再實測,以免無謂打擾對方伺服器。例外是官方說可能不理會 robots.txt 的 bot
+(資料的 `robots_txt: may_ignore`):robots.txt 擋不住它們,所以照樣實測,判定只看實測層。
 
 ### 靜態主內容(空殼偵測)
 
@@ -64,7 +67,7 @@ k = N 與 k < N 只差一個樣本,類別必然在邊界翻面,但 k/N 本身是
 
 | 區間 | 判定 |
 | --- | --- |
-| < 200 字元 | `empty` — 爬蟲實質讀不到內容 |
+| < 200 字元 | `empty` — 主內容極少;是不是爬蟲讀不到的空殼,看 `likely_js_shell` |
 | < 500 字元 | `thin` — 偏少,需確認 |
 | 其餘 | `ok` |
 
@@ -78,6 +81,29 @@ k = N 與 k < N 只差一個樣本,類別必然在邊界翻面,但 k/N 本身是
 
 門檻的校準依據(2026-08-24,八個真實網站):有內容的首頁落在 910 至 10591 字元,
 純 CSR 空殼為 0 字元。門檻訂在這個分離帶內,寧可漏報也不誤判正常短頁面。
+
+**字數少不等於空殼**。`state` 只看字數;要說內容靠 JavaScript 才出現(CSR 空殼),
+另看 `likely_js_shell`。2026-12-06 實跑 `example.com`:主內容 156 字元、頁面沒有任何
+`<script>`,舊版卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」。沒有 JavaScript 的頁面
+不可能靠 JavaScript 渲染,這是錯誤的診斷。所以字數門檻照舊,另外在靜態 HTML 裡找證據:
+
+| 證據(`js_app_signals`) | 怎麼判 |
+| --- | --- |
+| `empty-mount:#root` | 常見框架的掛載點(`#root`、`#app`、`#__next`、`#__nuxt`、`#___gatsby`、`#svelte`、`#q-app`、`<app-root>`)存在而且沒有文字 |
+| `asks-for-js:noscript` | `<noscript>` 的文字提到 JavaScript |
+| `asks-for-js:text` | 主內容裡有「請開啟 JavaScript」「enable JavaScript」這類句子 |
+| `script-fills:#app` | inline script 用 `getElementById`、`querySelector` 等取得掛載點或主內容容器(`<main>`、`<article>`),再用 `innerHTML`、`appendChild`、`render` 等寫入 |
+| `framework-data:__NEXT_DATA__` | 框架的資料區塊(`__NEXT_DATA__`、`self.__next_f`、`__NUXT__`、`__NUXT_DATA__`、`__sveltekit`、`__remixContext`) |
+
+`likely_js_shell` 為 `true` 的條件:`state` 是 `empty` 或 `thin`、頁面至少有一個可執行的
+`<script>`(`script_count`,不含 JSON-LD 與 JSON 資料區塊),而且有前四種證據之一。
+
+`framework-data:` 只列出、不單獨成立:伺服器端渲染的 Next.js、Nuxt 頁面同樣帶著這些資料區塊,
+本來就短的 SSR 頁面不能因此被建議導入 SSR。追蹤碼(`createElement` 再 `insertBefore`)、
+把年份填進頁尾這類改 DOM 的程式不算證據,因為它們寫入的不是主內容。
+
+**已知限制**:這是從靜態 HTML 推斷,不是量測。打包後的 JavaScript 若自己建立掛載點、
+頁面又沒有其他跡象,會判成「沒有證據」而不是空殼(寧可漏報);這種情況要靠渲染比對。
 
 ### SSR / CSR 渲染落差
 
@@ -130,6 +156,9 @@ lab data 與 field data 差距大,混用會誤導。
 
 - **爬蟲可達性的判定是統計性的,不是確定性的。** 見上方〈為什麼每個 bot 要探測多次〉。
   對 WAF 前置的網站,同一份稽核跑兩次,個別 bot 的判定類別可能不同;比例則穩定。
+- **實測只換 User-Agent,不換來源 IP。** 探測從執行稽核的機器發出,不是從各家廠商的官方 IP。
+  CDN 若用官方 IP 或反查 DNS 驗證 bot,自稱某個 bot 的探測可能被當成冒充者擋下,真正的 bot 卻放行,
+  這時「實測封鎖」是誤報。報告寫到實測封鎖時,要請站方對照 CDN 的 bot 日誌確認。
 - 單次執行是一個時間點的快照,不代表趨勢。
 - 只稽核指定的單一網址,不做全站爬取。
 - 所有請求皆為唯讀 GET,不修改目標站任何狀態。

@@ -133,6 +133,23 @@ def main() -> int:
         c.eq("未被 robots.txt 提及的 OAI-SearchBot 應放行",
              bot(d, "OAI-SearchBot")["declared_allowed"], True)
 
+        # --- 宣告層的例外:官方說可能不理會 robots.txt 的 bot ---
+        # robots.txt 擋不住它們。照舊跳過實測的話,報告會寫成已封鎖,
+        # CDN/WAF 那一層真正擋了沒有也看不到。
+        cu = bot(d, "ChatGPT-User")
+        c.eq("robots.txt 寫了封鎖 ChatGPT-User", cu["declared_allowed"], False)
+        c.eq("ChatGPT-User 標為可能不理會 robots.txt", cu.get("robots_txt"), "may_ignore")
+        c.true("可能不理會 robots.txt 的 bot 照樣實測", cu["live"].get("samples"), repr(cu["live"]))
+        c.eq("照樣實測的結果是放行", cu["live"]["blocked"], False)
+        c.eq("遵守 robots.txt 的 bot 被擋時仍不實測",
+             bot(d, "PerplexityBot")["live"]["reason"], "declared-disallowed")
+
+        # --- 宣告層的 fallback:robots.txt 沒點名 Applebot 時,Apple 改照 Googlebot 的規則 ---
+        ab = bot(d, "Applebot")
+        c.eq("Applebot 照 Googlebot 的規則判為封鎖", ab["declared_allowed"], False)
+        c.eq("寫明是依哪個 bot 的規則", ab.get("declared_via"), "Googlebot")
+        c.eq("沒有 fallback 的 bot 不帶 declared_via", bot(d, "OAI-SearchBot").get("declared_via"), None)
+
         # --- 爬蟲:實測層(只看 robots.txt 的工具抓不到這兩項) ---
         pu = bot(d, "Perplexity-User")["live"]
         c.eq("偵測到差別待遇 (404 vs 200)", pu["blocked"], True)
@@ -159,6 +176,8 @@ def main() -> int:
         st = d["static_content"]
         c.eq("有內容的頁面判為 ok", st["state"], "ok")
         c.true("靜態主內容有字數", st["main_chars"] > 500, f"{st['main_chars']} 字元")
+        c.eq("有內容的頁面不判為 JavaScript 空殼", st.get("likely_js_shell"), False)
+        c.eq("JSON-LD 不算可執行的 script", st.get("script_count"), 0)
 
         # --- 結構化資料 ---
         sd = d["structured_data"]
@@ -173,6 +192,11 @@ def main() -> int:
         # --- 降級路徑 ---
         c.eq("--skip-render 時渲染比對標為未量測", d["render_gap"]["measured"], False)
         c.eq("無 CrUX key 時標為不可用", d["core_web_vitals"]["available"], False)
+        # repo 版旁邊有 audit_extras.py,必須真的載入它。若匯入悄悄失敗,原因會變成
+        # 「此安裝不含選配模組」,plugin 使用者會在不知情下失去渲染比對與 CWV。
+        c.true("repo 版有載入 audit_extras(原因是缺 key,不是缺模組)",
+               "CRUX_API_KEY" in d["core_web_vitals"]["reason"],
+               d["core_web_vitals"]["reason"])
 
         print("\n[2] 報告產生器")
         rep = tmp / "static.html"
@@ -183,6 +207,26 @@ def main() -> int:
         c.true("報告產生成功且非空", len(html) > 3000, f"{len(html)} bytes")
         c.true("報告分開呈現檢索型與訓練型",
                "檢索型" in html and "訓練型" in html)
+        # 訓練型通常不影響可見度,但 Google-Extended 例外:它也控制 Gemini App 等產品的
+        # grounding。標題一概寫「擋掉不影響可見度」,報告就會和資料、SKILL.md 矛盾。
+        c.true("訓練型標題不再一概宣稱擋掉不影響可見度", "擋掉不影響可見度" not in html)
+        c.true("報告寫出 Google-Extended 的可見度代價",
+               "Google-Extended" in html and "grounding" in html)
+
+        def row_of(page: str, ua: str) -> str:
+            part = page.split(f"<code>{ua}</code>", 1)
+            return part[1].split("</tr>", 1)[0] if len(part) == 2 else ""
+
+        cu_row = row_of(html, "ChatGPT-User")
+        c.true("ChatGPT-User 那一列寫明 robots.txt 的封鎖可能無效", "可能不理會" in cu_row, cu_row)
+        c.true("ChatGPT-User 那一列附上實測結果", "放行" in cu_row, cu_row)
+        ab_row = row_of(html, "Applebot")
+        c.true("Applebot 那一列寫明依 Googlebot 的規則", "依 Googlebot 規則" in ab_row, ab_row)
+        # 放行數只算真的擋住的:ChatGPT-User 實測放行,不能因為 robots.txt 寫了封鎖就扣掉
+        retr = [b for b in d["bots"] if b["purpose"] == "retrieval"]
+        really_blocked = {"PerplexityBot", "Googlebot", "Applebot", "Perplexity-User", "DuckAssistBot"}
+        reach = f"{len(retr) - len(really_blocked)}/{len(retr)}"
+        c.true("檢索型放行數只扣掉真的擋住的 bot", reach in html, reach)
         c.true("報告未引入綜合評分", "不提供綜合分數" in html)
         c.true("報告支援深色模式", "prefers-color-scheme" in html)
 
@@ -198,6 +242,14 @@ def main() -> int:
              bot(ds, "OAI-SearchBot")["live"]["status"], 200)
         c.eq("狀態碼 200 不等於讀得到內容",
              bot(ds, "OAI-SearchBot")["live"]["blocked"], False)
+        # 字數少只說明內容少;要說它是 CSR 空殼、建議 SSR,得在 HTML 裡找到證據
+        c.eq("空殼判為可能是 JavaScript 空殼", sc.get("likely_js_shell"), True)
+        signals = sc.get("js_app_signals") or []
+        c.true("證據含空的掛載點 #app", "empty-mount:#app" in signals, repr(signals))
+        c.true("證據含要求開啟 JavaScript 的 noscript", "asks-for-js:noscript" in signals,
+               repr(signals))
+        c.true("證據含把內容塞進 #app 的 script", "script-fills:#app" in signals, repr(signals))
+        c.true("有證據時才建議 SSR", "SSR" in sc["note"], sc["note"])
 
         reps = tmp / "shell.html"
         subprocess.run([sys.executable, str(SCRIPTS / "build_report.py"),
@@ -210,8 +262,51 @@ def main() -> int:
         c.true("空殼警語出現在爬蟲可達性一節之前",
                shtml.index("不代表讀得到內容") < shtml.index("AI 爬蟲可達性"))
 
+        print("\n[4] 本來就短的靜態頁不能被說成 CSR 空殼")
+        # 2026-12-06 實跑 example.com:主內容 156 字元、沒有任何 JavaScript,舊版的 note
+        # 卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」,SKILL.md 也跟著建議 SSR。
+        # 字數門檻照舊(state 仍是 empty),但沒有 JavaScript 證據就不能說它是空殼。
+        # 這一段只看靜態內容,用 --skip-probe 省掉每個 bot 的實測請求。
+        fast = ["--skip-render", "--skip-probe"]
+        dsh = run_audit(f"{base}/short.html", tmp / "short.json", fast)
+        sh = dsh["static_content"]
+        c.eq("短頁面的字數判定不變(仍是 empty)", sh["state"], "empty")
+        c.eq("沒有 script 的短頁面不判為 JavaScript 空殼", sh.get("likely_js_shell"), False)
+        c.eq("沒有 script 的短頁面找不到任何 JavaScript 證據", sh.get("js_app_signals"), [])
+        c.eq("可執行的 script 數為 0", sh.get("script_count"), 0)
+        c.true("note 說明它不是 CSR 空殼", "不是 CSR 空殼" in sh["note"], sh["note"])
+        c.true("note 不建議導入 SSR", "修法是導入 SSR" not in sh["note"], sh["note"])
+
+        repsh = tmp / "short.html"
+        subprocess.run([sys.executable, str(SCRIPTS / "build_report.py"),
+                        str(tmp / "short.json"), str(repsh)],
+                       check=True, capture_output=True, timeout=120)
+        shhtml = repsh.read_text(encoding="utf-8")
+        c.true("報告不對短靜態頁示警「放行不代表讀得到內容」",
+               "不代表讀得到內容" not in shhtml, "短頁面被當成空殼示警")
+        c.true("報告仍寫出短頁面的 note", "不是 CSR 空殼" in shhtml)
+
+        # 真實的短頁面多半帶著追蹤碼,它們會改 DOM,但不是內容靠 JavaScript 才出現的證據
+        dsa = run_audit(f"{base}/short-analytics.html", tmp / "short-analytics.json", fast)
+        sa = dsa["static_content"]
+        c.eq("帶追蹤碼的短頁面字數判定不變(仍是 empty)", sa["state"], "empty")
+        c.eq("帶追蹤碼的短頁面數得到 2 個 script", sa.get("script_count"), 2)
+        c.eq("追蹤碼與填年份的 script 不算 JavaScript 證據", sa.get("js_app_signals"), [])
+        c.eq("帶追蹤碼的短頁面不判為 JavaScript 空殼", sa.get("likely_js_shell"), False)
+        c.true("帶追蹤碼的短頁面 note 不建議導入 SSR", "修法是導入 SSR" not in sa["note"],
+               sa["note"])
+
+        # csr.html 的 <main id="app"> 有一句靜態文字,內容靠 inline script 塞進 #app
+        dcs = run_audit(f"{base}/csr.html", tmp / "csr-static.json", fast)
+        cs = dcs["static_content"]
+        c.eq("csr.html 字數判定不變(仍是 empty)", cs["state"], "empty")
+        c.eq("csr.html 判為可能是 JavaScript 空殼", cs.get("likely_js_shell"), True)
+        c.true("csr.html 的證據是 script 把內容塞進 #app",
+               "script-fills:#app" in (cs.get("js_app_signals") or []),
+               repr(cs.get("js_app_signals")))
+
         if want_render:
-            print("\n[4] 渲染落差 (csr.html,需要 Chromium)")
+            print("\n[5] 渲染落差 (csr.html,需要 Chromium)")
             d2 = run_audit(f"{base}/csr.html", tmp / "csr.json", [])
             g = d2["render_gap"]
             c.eq("渲染比對有執行", g["measured"], True)
@@ -223,7 +318,7 @@ def main() -> int:
                    f"coverage={g['sentence_coverage']}")
             c.true("缺失範例含實際句子", bool(g["missing_samples"]))
         else:
-            print("\n[4] 渲染落差:略過(加 --with-render 啟用)")
+            print("\n[5] 渲染落差:略過(加 --with-render 啟用)")
 
     finally:
         srv.shutdown()

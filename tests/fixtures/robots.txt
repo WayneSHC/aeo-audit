@@ -8,3 +8,15 @@ Disallow: /
 # 訓練型:擋掉不影響 AI 可見度,測試分類是否正確
 User-agent: GPTBot
 Disallow: /
+
+# 官方說可能不理會 robots.txt 的 bot:寫了封鎖也要照樣實測,判定看實測
+User-agent: ChatGPT-User
+Disallow: /
+
+# robots.txt 沒點名 Applebot 時,Apple 改照 Googlebot 的規則,不是落到上面 * 的放行。
+# 只點名 Applebot-Extended(訓練退出開關)不算點名 Applebot。
+User-agent: Googlebot
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /

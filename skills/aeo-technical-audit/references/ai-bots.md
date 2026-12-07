@@ -15,26 +15,70 @@
 有些 bot 的官方說明本身就模糊(例如 Amazonbot),遇到時要在報告中標明不確定,
 不要為了讓表格好看而硬歸類。
 
+也有 bot 的官方定義本身就橫跨兩類。這份清單的處理原則:如果這個 token 是廠商提供的
+**訓練退出開關**,就歸 training,再把對可見度的副作用寫進 `note`。例如 Google-Extended
+同時控制模型訓練與 Gemini App 等產品的 grounding,擋掉會讓內容退出那些產品的回答,
+報告要講清楚這是取捨,不能只說「不影響可見度」。
+
+## robots.txt 不一定照字面套用的 bot
+
+資料裡有兩個選填欄位,處理「robots.txt 這樣寫,bot 不一定這樣做」的情況。只在官方文件明講時才加:
+
+- `"robots_txt": "may_ignore"`:官方說這個 bot 可能不理會 robots.txt,多半是使用者觸發的即時抓取
+  (目前是 ChatGPT-User、Perplexity-User、Meta-ExternalFetcher、Amzn-User)。robots.txt 寫了封鎖也不算數,
+  稽核照樣實測,報告的判定看實測層。站方真想擋,只能在 CDN/WAF 層處理。
+- `"robots_fallback": "<另一個 bot>"`:robots.txt 沒點名這個 bot、卻點名了指定的另一個 bot 時,
+  它改照那個 bot 的規則(目前只有 Applebot 照 Googlebot)。宣告層會模擬這一點,並在 `declared_via` 標明。
+  官方說法模糊的不加,例如 Amzn-SearchBot「比照其他搜尋 bot」沒說是哪一個,維持寫在 `note`。
+
 ## 維護方式
 
 `data/ai-bots.json` 的 `list_reviewed` 欄位是這份清單最後一次對照官方文件的日期。
 Bot 名稱與用途變動頻繁,**建議每季複核一次**。這是本工具最需要持續維護的資料,
 過期的清單會安靜地給出錯誤結論。
 
-複核時的官方來源:
+複核時的官方來源(網址為 2026-12-05 複核時的位置):
 
-| 廠商 | 查詢方式 |
+| 廠商 | 官方來源 |
 |---|---|
-| OpenAI | 官方 bot 說明頁,列出 GPTBot / OAI-SearchBot / ChatGPT-User 的用途區分 |
-| Google | Google Search Central 的 crawlers 文件,以及 Google-Extended 的說明 |
-| Anthropic | 官方支援中心關於 ClaudeBot / Claude-SearchBot / Claude-User 的說明 |
-| Perplexity | 官方文件的 PerplexityBot / Perplexity-User 說明 |
-| Microsoft | Bing webmaster 文件 |
-| Apple | Applebot 與 Applebot-Extended 說明 |
-| Common Crawl | CCBot 說明 |
+| OpenAI | [Overview of OpenAI Crawlers](https://developers.openai.com/api/docs/bots):GPTBot / OAI-SearchBot / ChatGPT-User 的用途區分 |
+| Google | crawling infrastructure 站的 [common crawlers](https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers)、[user-triggered fetchers](https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers)、[Google-Extended](https://developers.google.com/crawling/docs/google-extended) 與 [changelog](https://developers.google.com/crawling/docs/changelog);AI Overviews/AI Mode 的退出開關見 [Search generative AI control](https://support.google.com/webmasters/answer/16908024) |
+| Anthropic | [ClaudeBot / Claude-SearchBot / Claude-User](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler);代理瀏覽器另見 [Claude-Agent](https://support.claude.com/en/articles/18234133-how-do-anthropic-hosted-browsers-identify-themselves-when-they-browse-the-web-on-a-user-s-behalf) |
+| Perplexity | [Perplexity Crawlers](https://docs.perplexity.ai/docs/resources/perplexity-crawlers) |
+| Microsoft | [Which crawlers does Bing use?](https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0);Copilot 與 grounding 的用法見 [Bing Webmaster Guidelines](https://www.bing.com/webmasters/help/webmaster-guidelines-30fba23a) |
+| Apple | [About Applebot](https://support.apple.com/en-us/119829):Applebot 與 Applebot-Extended |
+| Meta | [Meta Web Crawlers](https://developers.facebook.com/docs/sharing/webmasters/web-crawlers) |
+| Amazon | [Amazonbot / Amzn-SearchBot / Amzn-User](https://developer.amazon.com/amazonbot) |
+| DuckDuckGo | [DuckAssistBot](https://duckduckgo.com/duckduckgo-help-pages/results/duckassistbot) |
+| Mistral | [Mistral crawlers](https://docs.mistral.ai/robots) |
+| Common Crawl | [CCBot](https://commoncrawl.org/ccbot) |
+| Diffbot | [Does Diffbot respect robots.txt?](https://docs.diffbot.com/docs/does-crawl-respect-robotstxt) |
+| ByteDance | 找不到公開的官方文件,Bytespider 的描述只能依第三方觀察 |
+| Cohere | [Cohere Web Crawlers](https://docs.cohere.com/docs/cohere-web-crawlers):官方表示目前沒有爬網訓練用的 bot,所以清單不收 Cohere |
 
-複核時要確認三件事:名稱有沒有變、用途分類有沒有變、有沒有新增的檢索型 bot。
+複核時要確認五件事:名稱有沒有變、用途分類有沒有變、有沒有新增的檢索型 bot、
+官方對 robots.txt 的遵守方式有沒有變(對應 `robots_txt`、`robots_fallback`)、官方文件有沒有搬家(Google、OpenAI、Perplexity 的爬蟲文件在 2025–2026 年都換過網址)。
 新增檢索型 bot 是最需要即時反應的一類。
+
+### 查過但刻意不收的
+
+下面這些在複核時查過,不收的理由記在這裡,下次複核不必重查:
+
+- **AI 代理瀏覽器**:Google-Agent、Claude-Agent。它們代使用者操作網站(訂位、加入購物車),
+  不是回答問題時的抓取。Google-Agent 屬於通常不理會 robots.txt 的 user-triggered fetcher;
+  Claude-Agent 官方說它和 Anthropic 的 robots 分開管理,要用 UA 加官方 IP 清單在 CDN/WAF 層處理。
+  宣告層的問題已經能用 `robots_txt: may_ignore` 處理,不收的理由剩兩個:它們不是回答問題時的抓取,
+  資料也只有 retrieval / training 兩類;而且官方要用 IP 清單辨識,本工具的實測只換 User-Agent,
+  量不出 CDN 對真正代理的處置。
+- **廣告與連結預覽**:OAI-AdsBot、Meta-ExternalAds、AdIdxBot、FacebookExternalHit 等,
+  不影響 AI 回答,也不是訓練。
+- **只抓使用者指定網址的工具**:Google-GeminiNotebook(原 Google-NotebookLM)、Diffbot-User。
+- **不是 bot 的訓練偏好訊號**:IETF aipref 工作小組草案的通用「不得用於 AI 訓練」訊號。
+  Anthropic 自 2026-10-30 起逐步承認;Google 表示 2027 年初支援,文件寫法是
+  `user-agent: __usage_ai-training`。本工具目前不判讀它。
+- **Search Console 的 Search generative AI 控制項**:2026-08-31 起全球可用,站方不必擋 Googlebot
+  就能讓網站退出 AI Overviews、AI Mode。這是站內設定,外部偵測不到,所以遇到「Googlebot 放行、
+  AI Overviews 卻從不引用」時,要提這個可能。
 
 ## robots.txt 解析為什麼不自己寫
 

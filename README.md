@@ -140,9 +140,11 @@ claude plugin details aeo-audit
 ## 這個工具的三個立場
 
 **一、訓練型與檢索型爬蟲必須分開。**
-擋掉 `GPTBot`、`Google-Extended` 這類訓練用爬蟲**不會**影響 AI 可見度——那是版權決策。
+擋掉 `GPTBot`、`ClaudeBot` 這類訓練用爬蟲**不會**影響 AI 可見度——那是版權決策。
 擋掉 `OAI-SearchBot`、`PerplexityBot` 這類檢索用爬蟲才會。
 把兩者混為一談,就會產出「開放 GPTBot 以提升 AI 可見度」這種錯誤建議。
+少數 token 橫跨兩類:`Google-Extended` 同時控制 Google 的模型訓練,以及 Gemini App 等產品
+(搜尋除外)的 grounding。本工具仍把它歸為訓練型,解讀時會說明擋掉它的可見度代價。
 
 **二、robots.txt 是宣告,CDN 才是執行。**
 真實的阻擋多半發生在 CDN 或 WAF。本工具兩層都測,還會抓「瀏覽器拿 200、bot 拿 404」

@@ -19,6 +19,9 @@
 
 順帶產出 Share of Voice:記錄每次回答中「所有」被引用的網域,
 而不只看自己有沒有上榜。對客戶而言「AI 都在引用誰」比自己的分數有用得多。
+
+這支腳本只負責打 API 與流程。網域比對、引用率、變異數、Share of Voice
+全部在同目錄的 compute_sov.py,Agensi 版也用那一份,兩個版本的數字才會一致。
 """
 
 from __future__ import annotations
@@ -27,62 +30,38 @@ import argparse
 import json
 import os
 import re
-import statistics
 import sys
-from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
+
+# 不論是 `uv run --script` 直接執行,還是測試以檔案路徑載入,都要找得到同目錄的 compute_sov。
+# 有幾個名稱這支檔案本身沒用到(OPAQUE_DOMAINS、domain_matches 等),照樣匯入:
+# 測試與既有呼叫端是以 measure.<名稱> 取用的,拿掉會讓它們壞掉。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compute_sov import (  # noqa: E402,F401
+    OPAQUE_DOMAINS,
+    build_document,
+    domain_matches,
+    domain_of,
+    normalize_brand_domain,
+    now_iso,
+    rank_domains,
+    score_answer,
+    summarize,
+    text_of,
+)
 
 # 粗估用的每次呼叫成本(USD)。帶檢索的呼叫成本以輸出 token 為大宗,
 # 這裡刻意給區間中位數,只為了讓使用者在按下執行前有量級概念,不是帳單。
 COST_PER_CALL = {"perplexity": 0.006, "openai": 0.012, "gemini": 0.004}
 
-# 轉址包裝網域。這些不是真正的引用來源,計入 Share of Voice 只會製造假第一名。
-# 出現在這裡代表該筆引用的真實來源抽不出來,寧可不計也不要記成 Google。
-OPAQUE_DOMAINS = {
-    "vertexaisearch.cloud.google.com",
-    "grounding-api-redirect.googleusercontent.com",
-}
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def domain_of(url: str) -> str:
-    try:
-        host = urlparse(url).netloc.lower()
-    except ValueError:
-        return ""
-    if host.startswith("www."):
-        host = host[4:]
-    return host.split(":")[0]
-
-
-def domain_matches(cited: str, brand: str) -> bool:
-    """網域比對必須逐段對齊,不能用子字串。
-
-    用 `brand in cited` 會把 `myacme.com`、`acme.com.attacker.net` 都算成
-    acme.com 被引用,直接灌水引用率——而引用率是這支工具的頭號指標。
-    正確語意是「同一網域,或其子網域」。
-    """
-    if not cited or not brand:
-        return False
-    return cited == brand or cited.endswith("." + brand)
-
-
-def normalize_brand_domain(raw: str) -> str:
-    """把使用者可能貼進來的各種寫法收斂成純網域。
-
-    接受 example.com / www.example.com / https://www.example.com/path 等寫法。
-    """
-    s = raw.strip().lower()
-    if "//" in s:
-        return domain_of(s)
-    return domain_of("//" + s)
+MEASUREMENT_CAVEAT = (
+    "本結果為 API 代理量測。各引擎的消費者產品(ChatGPT、Perplexity、Gemini 網頁版)"
+    "使用不同的系統提示與檢索管線,結果不等同使用者實際看到的答案。"
+    "報告與對外溝通必須保留此註記。"
+)
 
 
 # --------------------------------------------------------------------------
@@ -91,21 +70,6 @@ def normalize_brand_domain(raw: str) -> str:
 # 各家 API 介面變動頻繁。刻意把每個引擎壓縮成一個小函式,
 # 回傳統一的 {answer, citations, error} —— 壞掉時只需要修這一格。
 # --------------------------------------------------------------------------
-
-def text_of(content) -> str:
-    """把 message.content 收斂成字串。
-
-    Perplexity 的 content 可能是字串,也可能是 content chunk 陣列。
-    拿到陣列時若直接當字串用,下游 `.lower()` 會拋 AttributeError,
-    而那個位置不在 try 裡面——整批量測會在中途整個掛掉。
-    """
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
-    return "" if content is None else str(content)
-
 
 def ask_perplexity(query: str, key: str, model: str, timeout: float) -> dict:
     r = httpx.post(
@@ -213,52 +177,9 @@ def run_sample(engine: str, query: str, key: str, model: str, timeout: float,
         return {"error": scrub(f"{type(exc).__name__}: {exc}")}
     if "error" in res:
         return res
-
-    answer = text_of(res.get("answer"))
-    # 引擎若自己給了權威網域(Gemini)就用它,否則從 URL 推。
-    supplied = res.get("citation_domains")
-    raw = supplied if supplied is not None else [domain_of(u) for u in res["citations"]]
-    domains = [d for d in raw if d and d not in OPAQUE_DOMAINS]
-    lowered = answer.lower()
-
-    return {
-        "answer": answer,
-        "answer_chars": len(answer),
-        "citations": res["citations"],
-        "cited_domains": domains,
-        # 三種狀態要分開記:被引用(有連結)、僅被提及(無連結)、完全未出現。
-        # 「提及但沒連結」是很常見也很可惜的狀態,合併統計會看不見。
-        "brand_cited": any(domain_matches(d, brand_domain) for d in domains),
-        "brand_mentioned": any(n.lower() in lowered for n in brand_names),
-    }
-
-
-def rank_domains(counter: Counter, top: int) -> list:
-    """次數相同時以網域名排序,讓輸出可重現。
-
-    `Counter.most_common()` 對同票數是依插入順序,而插入順序來自 `set` 的走訪,
-    那受 PYTHONHASHSEED 影響——同一份資料跑兩次會得到不同的競品排名。
-    對一個主打可稽核的工具來說,這種不穩定不能留。
-    """
-    return [list(x) for x in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
-
-
-def summarize(samples: list[dict]) -> dict:
-    ok = [s for s in samples if "error" not in s]
-    if not ok:
-        return {"usable_samples": 0, "errors": [s["error"] for s in samples][:3]}
-    cited = [1 if s["brand_cited"] else 0 for s in ok]
-    mentioned = [1 if s["brand_mentioned"] else 0 for s in ok]
-    return {
-        "usable_samples": len(ok),
-        "failed_samples": len(samples) - len(ok),
-        "citation_rate": round(sum(cited) / len(ok), 3),
-        "mention_rate": round(sum(mentioned) / len(ok), 3),
-        # 變異數是判斷「這次的變化是真的改善還是雜訊」的唯一依據。
-        "citation_stdev": round(statistics.pstdev(cited), 3) if len(ok) > 1 else 0.0,
-        "share_of_voice": rank_domains(
-            Counter(d for s in ok for d in set(s["cited_domains"])), 15),
-    }
+    # 引擎若自己給了權威網域(Gemini),score_answer 會用它,否則從 URL 推。
+    return score_answer(res.get("answer"), res["citations"], brand_domain, brand_names,
+                        citation_domains=res.get("citation_domains"))
 
 
 def estimate(queries: list[str], engines: list[str], n: int) -> dict:
@@ -331,29 +252,11 @@ def main() -> int:
                   f"提及率 {s.get('mention_rate','—')}  {q[:40]}", file=sys.stderr)
         results.append(row)
 
-    all_domains = Counter(
-        d for r in results for e in r["engines"].values()
-        for s in e["samples"] if "error" not in s for d in set(s["cited_domains"]))
-
-    out_doc = {
-        "tool": "aeo-visibility-check",
-        "schema_version": 1,
-        "measured_at": now_iso(),
-        "measurement_type": "proxy",
-        "measurement_caveat":
-            "本結果為 API 代理量測。各引擎的消費者產品(ChatGPT、Perplexity、Gemini 網頁版)"
-            "使用不同的系統提示與檢索管線,結果不等同使用者實際看到的答案。"
-            "報告與對外溝通必須保留此註記。",
-        "brand_domain": brand_domain,
-        "brand_domain_input": args.brand_domain,
-        "brand_names": brand_names,
-        "engines_used": {e: ENGINES[e]["model"] for e in active},
-        "engines_skipped": skipped,
-        "samples_per_query_per_engine": args.samples,
-        "cost_estimate": est,
-        "overall_share_of_voice": rank_domains(all_domains, 25),
-        "results": results,
-    }
+    out_doc = build_document(
+        results=results, brand_domain=brand_domain, brand_domain_input=args.brand_domain,
+        brand_names=brand_names, engines_used={e: ENGINES[e]["model"] for e in active},
+        engines_skipped=skipped, samples_per_query_per_engine=args.samples,
+        cost_estimate=est, caveat=MEASUREMENT_CAVEAT)
 
     out = Path(args.out) if args.out else Path(
         f"aeo-visibility-{brand_domain}-{datetime.now().strftime('%Y%m%d')}.json")

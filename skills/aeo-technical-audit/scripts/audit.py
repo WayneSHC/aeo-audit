@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -30,6 +29,36 @@ from protego import Protego
 
 HERE = Path(__file__).resolve().parent
 BOTS_FILE = HERE.parent / "data" / "ai-bots.json"
+
+# Agensi 版會把每支腳本單獨放進暫存檔執行,讀不到 data/。組裝時 agensi/build.py
+# 會把下面這一行換成 data/ai-bots.json 的內容;在 repo 裡它永遠是 None,改讀檔案。
+EMBEDDED_BOTS = None
+
+# 選配量測放在同目錄的 audit_extras.py:渲染探測要執行外部程式(Chromium),
+# CrUX 要讀 API key。這支腳本本身只對目標站發唯讀請求,兩件事都不做。
+# 找不到 audit_extras.py 時(例如 Agensi 版),兩項標為未量測並寫明原因,其餘檢測照常。
+# 只吞「這個模組不存在」;模組存在但裡面壞掉,必須照常報錯,不能被當成沒裝。
+try:
+    import audit_extras
+except ModuleNotFoundError as exc:
+    if exc.name != "audit_extras":
+        raise
+    audit_extras = None
+
+NO_EXTRAS_RENDER = ("此安裝不含選配模組 audit_extras.py,未執行 JavaScript 渲染比對。"
+                    "靜態主內容量測不受影響,CSR 空殼仍會被抓到。")
+NO_EXTRAS_CWV = ("此安裝不含選配模組 audit_extras.py,未查詢 CrUX。"
+                 "CWV 屬使用者體驗訊號,與 AI 檢索無直接因果關係。")
+
+
+def load_bots() -> dict:
+    if EMBEDDED_BOTS is not None:
+        return EMBEDDED_BOTS
+    try:
+        return json.loads(BOTS_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SystemExit(f"找不到 bot 清單 {BOTS_FILE}。audit.py 要放在 skill 目錄的 "
+                         f"scripts/ 底下,旁邊要有 data/ai-bots.json。") from None
 
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -93,12 +122,49 @@ def evaluate_declared(robots_body: str | None, target_url: str, bots: list[dict]
     out = []
     for b in bots:
         try:
-            allowed = parser.can_fetch(target_url, b["ua"])
+            token = rule_token(robots_body, b)
+            allowed = parser.can_fetch(target_url, token)
         except Exception as exc:  # 壞掉的 robots.txt 本身就是一個發現
             out.append({**b, "declared_allowed": None, "basis": f"parse-error: {exc}"})
             continue
-        out.append({**b, "declared_allowed": bool(allowed), "basis": "robots.txt"})
+        row = {**b, "declared_allowed": bool(allowed), "basis": "robots.txt"}
+        if token != b["ua"]:
+            # 報告要寫出來,否則站方看不懂 robots.txt 沒寫到的 bot 為什麼被判封鎖
+            row["declared_via"] = token
+        out.append(row)
     return out
+
+
+UA_LINE_RE = re.compile(r"^[ \t]*user[- ]?agent(?:[ \t]*:|[ \t]+)([^#\r\n]*)",
+                        re.IGNORECASE | re.MULTILINE)
+
+
+def has_own_group(robots_body: str, token: str) -> bool:
+    """robots.txt 有沒有套用到這個 bot 名稱的群組(* 不算)。
+
+    群組套不套用交給 protego 判斷,不自己比對:各版的規則不同(0.7 起只在
+    token 邊界比對),自己寫一套,結論會和宣告層的 can_fetch 對不上。
+    下面的網址只是給 protego 比對路徑用的佔位,不會連線。
+    """
+    for m in UA_LINE_RE.finditer(robots_body):
+        agent = m.group(1).strip()
+        if agent and agent != "*" and not Protego.parse(
+                f"User-agent: {agent}\nDisallow: /\n").can_fetch("https://example.com/", token):
+            return True
+    return False
+
+
+def rule_token(robots_body: str, bot: dict) -> str:
+    """宣告層拿哪個名字查 robots.txt。
+
+    有的 bot 官方明講:robots.txt 沒點名它、卻點名了另一個 bot 時,改照那個 bot
+    的規則(Applebot 照 Googlebot),而不是落到 * 群組。其他 bot 一律用自己的名字。
+    """
+    fallback = bot.get("robots_fallback")
+    if (fallback and not has_own_group(robots_body, bot["ua"])
+            and has_own_group(robots_body, fallback)):
+        return fallback
+    return bot["ua"]
 
 
 # --------------------------------------------------------------------------
@@ -217,14 +283,103 @@ def main_text(html: str) -> str:
     return norm_ws(node.get_text(" "))
 
 
-# 靜態主內容低於這個字數,就當作「爬蟲拿不到內容」。
-# 抓的是 CSR 空殼:主內容 0 字元、整頁只剩一句「請開啟 JavaScript」。
+# 靜態主內容的字數門檻。state 只說內容多寡,不說原因:CSR 空殼(0 字元、只剩一句
+# 「請開啟 JavaScript」)和本來就短的靜態頁都會落在 empty。是不是空殼,看下面的證據。
 # 值訂得比任何有內容的頁面都低,寧可漏報也不要把正常的短頁面誤判成空殼。
 EMPTY_MAIN_CHARS = 200
 THIN_MAIN_CHARS = 500
 
+# 「內容靠 JavaScript 才出現」的證據,只從靜態 HTML 找,每一條都對應報告裡的一個代號。
+# 常見框架的掛載點:React、Vue、Next.js、Nuxt、Gatsby、Svelte、Quasar,以及 Angular 的 <app-root>。
+MOUNT_IDS = ("root", "app", "__next", "__nuxt", "___gatsby", "svelte", "q-app")
+MOUNT_TAGS = ("app-root",)
+# 框架的資料區塊。伺服器端渲染的頁面同樣會有,所以只列出、不單獨成立。
+FRAMEWORK_MARKERS = ("__NEXT_DATA__", "self.__next_f", "__NUXT__", "__NUXT_DATA__",
+                     "__sveltekit", "__remixContext")
+ASKS_FOR_JS_RE = re.compile(
+    r"(?:enable|turn on|require|開啟|啟用|打開|允許).{0,20}javascript"
+    r"|javascript.{0,30}(?:enabled|required|disabled|停用)", re.IGNORECASE)
+# inline script 取得某個元素、再往裡面寫東西。只有目標是掛載點或主內容容器才算:
+# 追蹤碼(createElement 再 insertBefore)、把年份填進頁尾,寫入的都不是主內容。
+FILL_TARGET_RE = re.compile(r"""getElementById\(\s*["']([\w-]+)["']"""
+                            r"""|(?:querySelector|mount)\(\s*["']#([\w-]+)["']"""
+                            r"""|\bel\s*:\s*["']#([\w-]+)["']""")
+FILL_WRITE_RE = re.compile(
+    r"\.innerHTML\s*=|\.(?:appendChild|append|prepend|insertAdjacentHTML|replaceChildren)\s*\("
+    r"|\b(?:render|mount|hydrate|createRoot|hydrateRoot|createApp)\s*\(|\bnew\s+Vue\s*\(")
 
-def assess_static_content(page_text: str) -> dict:
+
+def runnable_script(tag) -> bool:
+    """瀏覽器會執行的 <script>。JSON-LD、JSON 資料區塊、模板都不算。"""
+    kind = (tag.get("type") or "").strip().lower()
+    return kind in ("", "module") or "javascript" in kind or "ecmascript" in kind
+
+
+def find_js_signals(html: str, page_text: str) -> tuple[list[str], int]:
+    """在靜態 HTML 裡找內容靠 JavaScript 渲染的證據。回傳 (證據代號, 可執行的 script 數)。"""
+    soup = BeautifulSoup(html, "html.parser")
+    scripts = soup.find_all("script")
+    runnable = [s for s in scripts if runnable_script(s)]
+    signals: list[str] = []
+
+    mounts = [(f"#{i}", soup.find(id=i)) for i in MOUNT_IDS]
+    mounts += [(f"<{t}>", soup.find(t)) for t in MOUNT_TAGS]
+    signals += [f"empty-mount:{label}" for label, node in mounts
+                if node is not None and not norm_ws(node.get_text(" "))]
+
+    if any("javascript" in n.get_text(" ").lower() for n in soup.find_all("noscript")):
+        signals.append("asks-for-js:noscript")
+    if ASKS_FOR_JS_RE.search(page_text):
+        signals.append("asks-for-js:text")
+
+    containers = set(MOUNT_IDS) | {n["id"] for n in soup.find_all(["main", "article"])
+                                   if n.get("id")}
+    for s in runnable:
+        code = s.string or ""
+        if not FILL_WRITE_RE.search(code):
+            continue
+        for m in FILL_TARGET_RE.finditer(code):
+            target = next(g for g in m.groups() if g)
+            hit = f"script-fills:#{target}"
+            if target in containers and hit not in signals:
+                signals.append(hit)
+
+    blob = " ".join(f'{s.get("id", "")} {s.string or ""}' for s in scripts)
+    signals += [f"framework-data:{k}" for k in FRAMEWORK_MARKERS if k in blob]
+    return signals, len(runnable)
+
+
+def static_note(state: str, chars: int, likely: bool, signals: list[str],
+                script_count: int) -> str:
+    """note 只在有證據時才說 CSR、才建議 SSR。沒有證據就照實說頁面短。"""
+    if state == "ok":
+        return f"靜態主內容 {chars} 個字元,爬蟲讀得到。"
+    head = (f"靜態 HTML 的主內容只有 {chars} 個字元。" if state == "empty"
+            else f"靜態主內容僅 {chars} 個字元,偏少。")
+    if likely:
+        evidence = f"HTML 裡有內容靠 JavaScript 渲染的證據({'、'.join(signals)})。"
+        if state == "empty":
+            return head + evidence + (
+                "AI 爬蟲不執行 JavaScript,這代表它們實質上讀不到任何內容——不論狀態碼是不是 200。"
+                "這是 CSR 單頁應用的典型樣子,修法是導入 SSR 或預先渲染。")
+        return head + evidence + (
+            "主內容可能有一部分要執行 JavaScript 才出現,重要的內容建議改用 SSR 或預先渲染輸出。")
+    if script_count == 0:
+        return head + (
+            "這一頁沒有任何可執行的 JavaScript,所以不是 CSR 空殼:爬蟲讀到的就是訪客看到的"
+            "全部內容,只是內容本來就少。希望這一頁被 AI 引用的話,需要的是更多內容,"
+            "導入 SSR 或預先渲染不會有幫助。")
+    frameworks = [s.split(":", 1)[1] for s in signals if s.startswith("framework-data:")]
+    hint = (f"頁面帶有 JavaScript 框架的資料區塊({'、'.join(frameworks)}),"
+            f"但伺服器端渲染的頁面也會有,不能據此判定。") if frameworks else ""
+    return head + (
+        f"頁面有 {script_count} 個 script,但 HTML 裡找不到內容靠 JavaScript 渲染的證據"
+        f"(空的掛載點、要求開啟 JavaScript 的訊息、把內容寫進主內容區的 script)。{hint}"
+        f"無法判定是 CSR 空殼,較可能是本來就短的頁面;用瀏覽器打開,"
+        f"看到的文字明顯比 {chars} 個字元多,才是渲染問題。")
+
+
+def assess_static_content(page_text: str, html: str) -> dict:
     """量爬蟲實際讀得到多少字。**無條件執行,不依賴 Playwright。**
 
     為什麼獨立成一項:原本只有 render_gap 會抓到 CSR 空殼,而那項需要
@@ -235,21 +390,27 @@ def assess_static_content(page_text: str) -> dict:
     「可達」和「讀得到東西」是兩件事。狀態碼 200 只證明前者。
     這個量測不需要任何額外相依,main_text() 本來就在算了,沒有理由讓
     最嚴重的失敗模式掛在一個可選相依上。
+
+    但「字少」也不等於「空殼」。2026-12-06 實跑 example.com:主內容 156 字元、
+    整頁沒有任何 <script>,舊版卻寫「這通常是 CSR 單頁應用,修法是導入 SSR」。
+    所以 state 照舊只看字數,是不是 JavaScript 空殼另外看 likely_js_shell:
+    內容偏少、頁面有可執行的 script、而且找得到 framework-data 以外的證據,才成立。
     """
     chars = len(page_text)
+    signals, script_count = find_js_signals(html, page_text)
     if chars < EMPTY_MAIN_CHARS:
-        state, note = "empty", (
-            f"靜態 HTML 的主內容只有 {chars} 個字元。AI 爬蟲不執行 JavaScript,"
-            f"這代表它們實質上讀不到任何內容——不論狀態碼是不是 200。"
-            f"這通常是 CSR 單頁應用,修法是導入 SSR 或預先渲染。")
+        state = "empty"
     elif chars < THIN_MAIN_CHARS:
-        state, note = "thin", (
-            f"靜態主內容僅 {chars} 個字元,偏少。若這一頁本來就短可以忽略,"
-            f"否則要確認主要內容是不是靠 JavaScript 才出現。")
+        state = "thin"
     else:
-        state, note = "ok", f"靜態主內容 {chars} 個字元,爬蟲讀得到。"
+        state = "ok"
+    strong = [s for s in signals if not s.startswith("framework-data:")]
+    likely = state != "ok" and script_count > 0 and bool(strong)
     return {"main_chars": chars, "sentence_count": len(sentences(page_text)),
-            "state": state, "note": note,
+            "state": state,
+            "note": static_note(state, chars, likely, signals, script_count),
+            "likely_js_shell": likely, "js_app_signals": signals,
+            "script_count": script_count,
             "thresholds": {"empty": EMPTY_MAIN_CHARS, "thin": THIN_MAIN_CHARS}}
 
 
@@ -339,44 +500,8 @@ def analyze_jsonld(parsed: dict, page_text: str) -> dict:
 
 
 # --------------------------------------------------------------------------
-# 渲染落差
+# 渲染落差(渲染本身由 audit_extras.run_render_probe 執行,這裡只做比對)
 # --------------------------------------------------------------------------
-
-def run_render_probe(url: str, timeout: float) -> dict:
-    """呼叫獨立的 Playwright 腳本。
-
-    刻意用 subprocess 隔離:Playwright 是安裝阻力最大的相依,
-    裝不起來時本工具其餘部分仍應完整可用,而不是整個失敗。
-    """
-    script = HERE / "render_probe.py"
-    try:
-        proc = subprocess.run(
-            ["uv", "run", "--script", str(script), url, "--timeout", str(timeout)],
-            capture_output=True, text=True, timeout=timeout * 3 + 90,
-        )
-    except FileNotFoundError:
-        return {"available": False, "reason": "找不到 uv,無法執行渲染探測"}
-    except subprocess.TimeoutExpired:
-        return {"available": False, "reason": "渲染探測逾時"}
-    if proc.returncode != 0:
-        # render_probe 以 JSON 回報錯誤,取出可讀的那一句就好。
-        # 原始 JSON 外殼進到報告裡對讀報告的人沒有任何幫助。
-        raw = (proc.stderr or "").strip()
-        reason = ""
-        for line in reversed(raw.splitlines()):
-            try:
-                reason = json.loads(line).get("error", "")
-                break
-            except json.JSONDecodeError:
-                continue
-        if not reason:
-            reason = " / ".join(raw.splitlines()[-2:]) or "未知錯誤"
-        return {"available": False, "reason": reason}
-    try:
-        return {"available": True, **json.loads(proc.stdout)}
-    except json.JSONDecodeError:
-        return {"available": False, "reason": "渲染探測回傳非 JSON"}
-
 
 def compare_render(static_html: str, rendered: dict) -> dict:
     """量兩件事,而不是一個比例。
@@ -409,44 +534,12 @@ def compare_render(static_html: str, rendered: dict) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Core Web Vitals(獨立呈現,不併入 AEO 判讀)
-# --------------------------------------------------------------------------
-
-def fetch_crux(url: str, api_key: str | None, timeout: float) -> dict:
-    if not api_key:
-        return {"available": False,
-                "reason": "未設定 CRUX_API_KEY,已跳過。CWV 屬使用者體驗訊號,與 AI 檢索無直接因果關係。"}
-    endpoint = "https://chromeuxreport.googleapis.com/v1/records:queryRecord"
-    try:
-        r = httpx.post(endpoint, params={"key": api_key},
-                       json={"url": url, "formFactor": "PHONE"}, timeout=timeout)
-    except httpx.HTTPError as exc:
-        return {"available": False, "reason": f"network-error: {exc}"}
-    if r.status_code == 404:
-        return {"available": False,
-                "reason": "CrUX 無此網址的真實使用者資料(流量不足),無法提供 field data。"}
-    if r.status_code != 200:
-        return {"available": False, "reason": f"CrUX API {r.status_code}: {r.text[:200]}"}
-
-    metrics = r.json().get("record", {}).get("metrics", {})
-    wanted = {"largest_contentful_paint": "LCP",
-              "interaction_to_next_paint": "INP",
-              "cumulative_layout_shift": "CLS"}
-    out = {}
-    for key, label in wanted.items():
-        m = metrics.get(key)
-        if m:
-            out[label] = {"p75": m.get("percentiles", {}).get("p75")}
-    return {"available": True, "source": "CrUX field data (p75, phone)", "metrics": out}
-
-
-# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 
 def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
           crux_key: str | None, confirm: int = 3) -> dict:
-    bots = json.loads(BOTS_FILE.read_text(encoding="utf-8"))
+    bots = load_bots()
     origin = origin_of(url)
 
     with httpx.Client(follow_redirects=True, timeout=timeout,
@@ -458,8 +551,10 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
     declared = evaluate_declared(robots["body"], url, bots["bots"])
 
     for row in declared:
-        if skip_probe or row["declared_allowed"] is False:
-            # 宣告已擋就不必再實測,省請求也避免無謂打擾對方伺服器
+        # 宣告已擋就不必再實測,省請求也避免無謂打擾對方伺服器。例外是官方說可能
+        # 不理會 robots.txt 的 bot:robots.txt 擋不擋得住它,只有實測知道。
+        binding = row.get("robots_txt") != "may_ignore"
+        if skip_probe or (row["declared_allowed"] is False and binding):
             row["live"] = {"status": None, "blocked": None,
                            "reason": "skipped" if skip_probe else "declared-disallowed"}
         else:
@@ -470,8 +565,16 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
     parsed = extract_jsonld(html)
     page_text = main_text(html)
 
-    rendered = {"available": False, "reason": "使用者以 --skip-render 跳過"} if skip_render \
-        else run_render_probe(url, timeout)
+    if skip_render:
+        rendered = {"available": False, "reason": "使用者以 --skip-render 跳過"}
+    elif audit_extras is None:
+        rendered = {"available": False, "reason": NO_EXTRAS_RENDER}
+    else:
+        rendered = audit_extras.run_render_probe(url, timeout)
+
+    # Core Web Vitals 獨立呈現,不併入 AEO 判讀
+    cwv = (audit_extras.fetch_crux(url, crux_key, timeout) if audit_extras is not None
+           else {"available": False, "reason": NO_EXTRAS_CWV})
 
     return {
         "tool": "aeo-technical-audit",
@@ -485,10 +588,10 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
         "robots_txt_present": robots["body"] is not None,
         "bots": declared,
         "probe_confirmations": 1 if skip_probe else confirm,
-        "static_content": assess_static_content(page_text),
+        "static_content": assess_static_content(page_text, html),
         "structured_data": analyze_jsonld(parsed, page_text),
         "render_gap": compare_render(html, rendered),
-        "core_web_vitals": fetch_crux(url, crux_key, timeout),
+        "core_web_vitals": cwv,
     }
 
 
@@ -503,13 +606,11 @@ def main() -> int:
                     help="每個 bot 的探測次數(預設 3)。CDN 的 bot 偵測是機率性的,"
                          "單次探測不可重現。請求數為 bot 數 × N,設 1 可換取速度,"
                          "但等於接受判定不可重現。")
-    ap.add_argument("--crux-key", default=None, help="CrUX API key(或設環境變數 CRUX_API_KEY)")
+    ap.add_argument("--crux-key", default=None,
+                    help="CrUX API key(或設環境變數 CRUX_API_KEY;需要 audit_extras.py)")
     args = ap.parse_args()
 
-    import os
-    key = args.crux_key or os.environ.get("CRUX_API_KEY")
-
-    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, key,
+    result = audit(args.url, args.timeout, args.skip_render, args.skip_probe, args.crux_key,
                    confirm=max(1, args.confirm))
 
     host = urlparse(args.url).netloc.replace(":", "_")

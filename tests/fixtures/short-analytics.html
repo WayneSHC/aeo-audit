@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>短靜態頁(含追蹤碼)Fixture</title>
+<!--
+  真實的短頁面多半帶著追蹤碼。這類片段會 createElement 再 insertBefore 或
+  appendChild 到 <head>,頁尾也常有一行把年份填進 #year 的程式。它們都會
+  改 DOM,但不會產生主內容,不能被當成「內容靠 JavaScript 才出現」的證據。
+-->
+<script>
+(function (w, d) {
+  w.dataLayer = w.dataLayer || [];
+  var s = d.createElement("script");
+  s.async = true;
+  s.src = "/analytics.js";
+  var first = d.getElementsByTagName("script")[0];
+  first.parentNode.insertBefore(s, first);
+  d.getElementsByTagName("head")[0].appendChild(d.createElement("meta"));
+})(window, document);
+</script>
+</head>
+<body>
+<main>
+<h1>聯絡我們</h1>
+<p>有任何問題,請寫信到客服信箱,我們會在兩個工作天內回覆。</p>
+</main>
+<footer>© <span id="year">2026</span> Fixture 測試公司</footer>
+<script>document.getElementById("year").textContent = new Date().getFullYear();</script>
+</body>
+</html>

@@ -153,6 +153,14 @@ def main() -> int:
     c.eq("沒有金鑰時原樣通過", m.scrub("ReadTimeout: The read operation timed out"),
          "ReadTimeout: The read operation timed out")
 
+    # ---- 方法論只能有一份實作 ------------------------------------------
+    # 統計與網域比對放在 compute_sov.py,plugin 版(measure.py)與 Agensi 版共用。
+    # measure.py 若又自己實作一份,兩個版本的數字遲早會分岔,而且沒有人會發現。
+    for name in ("summarize", "rank_domains", "domain_matches",
+                 "normalize_brand_domain", "score_answer"):
+        c.eq(f"{name} 來自 compute_sov", getattr(getattr(m, name, None), "__module__", None),
+             "compute_sov")
+
     # ---- 報告 -----------------------------------------------------------
     print(f"通過 {c.passed} 項")
     for f in c.failed:

@@ -63,8 +63,17 @@ def tag(cls: str, text: str) -> str:
 def bot_verdict(row: dict) -> str:
     live = row.get("live", {})
     if row["declared_allowed"] is False:
-        return tag("bad", "robots.txt 封鎖")
+        # robots.txt 沒點名這個 bot、改照另一個 bot 的規則時,要寫出依據,
+        # 否則站方會以為報告錯了:robots.txt 裡明明沒寫到它
+        via = f"（依 {row['declared_via']} 規則）" if row.get("declared_via") else ""
+        if row.get("robots_txt") != "may_ignore":
+            return tag("bad", f"robots.txt 封鎖{via}")
+        # 官方說可能不理會 robots.txt 的 bot,宣告層的封鎖不一定有效,判定看實測
+        return tag("warn", f"robots.txt 寫了封鎖，但這個 bot 可能不理會{via}") + " " + live_verdict(live)
+    return live_verdict(live)
 
+
+def live_verdict(live: dict) -> str:
     n, k = live.get("samples"), live.get("blocked_samples")
     # 抽樣比例一律顯示,包含 0/3。這是報告裡唯一能重現的東西——
     # 判定類別會在邊界翻轉(k==n 和 k<n 只差一個樣本),比例不會。
@@ -88,7 +97,10 @@ def render(d: dict) -> str:
     training = [b for b in bots if b["purpose"] == "training"]
 
     def blocked(rows):
-        return [r for r in rows if r["declared_allowed"] is False or r.get("live", {}).get("blocked") is True]
+        # 可能不理會 robots.txt 的 bot,robots.txt 的封鎖不算數,只看實測
+        return [r for r in rows
+                if (r["declared_allowed"] is False and r.get("robots_txt") != "may_ignore")
+                or r.get("live", {}).get("blocked") is True]
 
     r_blocked = blocked(retrieval)
     r_flaky = [r for r in retrieval if r.get("live", {}).get("consistent") is False]
@@ -131,14 +143,16 @@ def render(d: dict) -> str:
 
     # 空殼站的警語必須擋在所有數字前面。爬蟲拿得到 200 卻讀不到半個字時,
     # 上面那格「放行 n/10」會被讀成好消息,而那是這份報告可能犯的最大的錯。
-    if static.get("state") == "empty":
+    # 但本來就短的靜態頁不是空殼:爬蟲讀到的就是全部內容,不能說它「等同空白頁」。
+    # 舊版 JSON 沒有 likely_js_shell,沿用以前只看字數的判斷。
+    if static.get("state") == "empty" and static.get("likely_js_shell", True):
         A('<div class="card" style="border-color:var(--bad)">'
           '<b>先看這一項：上面的「放行」不代表讀得到內容。</b><br>'
           f'{esc(static.get("note",""))}<br>'
           '狀態碼 200 只證明「連得上」。AI 爬蟲不執行 JavaScript，'
           '對它們來說這個網址等同空白頁，因此爬蟲可達性那一節的綠燈'
           '<b>在修好這件事之前沒有意義</b>。</div>')
-    elif static.get("state") == "thin":
+    elif static.get("state") in ("empty", "thin"):
         A(f'<div class="card" style="border-color:var(--warn)">{esc(static.get("note",""))}</div>')
 
     # --- Bot ---
@@ -170,9 +184,13 @@ def render(d: dict) -> str:
           f'<td>{esc(b.get("live",{}).get("status") or "—")}</td></tr>')
     A('</table></div>')
 
-    A('<h3>訓練型 — 屬版權與資料治理決策，擋掉不影響可見度</h3>')
-    A('<p class="note">把這兩類混為一談，就會產生「建議開放 GPTBot 以提升 AI 可見度」這種錯誤建議。'
-      '開放與否應由法務與內容策略決定，不是 AEO 決定。</p>')
+    A('<h3>訓練型 — 屬版權與資料治理決策</h3>')
+    A('<p class="note">擋掉這類 bot 不會讓品牌從 AI 答案裡消失。'
+      '把這兩類混為一談，就會產生「建議開放 GPTBot 以提升 AI 可見度」這種錯誤建議。'
+      '開放與否應由法務與內容策略決定，不是 AEO 決定。'
+      '例外是 <code>Google-Extended</code>：擋掉它不影響 Google 搜尋與 AI Overviews，'
+      '但內容會退出 Gemini App 等 Google 生成式 AI 產品（搜尋除外）的 grounding。'
+      '這是取捨，同樣交由法務決定。</p>')
     A('<div class="scroll"><table><tr><th>Bot</th><th>廠商</th><th>判定</th></tr>')
     for b in training:
         A(f'<tr><td><code>{esc(b["ua"])}</code></td><td>{esc(b["vendor"])}</td>'

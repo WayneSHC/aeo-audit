@@ -54,7 +54,7 @@ python3 scripts/build_report.py <audit.json>
 
 ### 訓練型與檢索型爬蟲必須分開講
 
-`GPTBot`、`Google-Extended`、`ClaudeBot`、`CCBot` 這類是**訓練語料抓取**。擋掉它們**不會**降低 AI 可見度——那是版權與資料治理決策,該由法務與內容策略決定。
+`GPTBot`、`ClaudeBot`、`CCBot` 這類是**訓練語料抓取**。擋掉它們**不會**降低 AI 可見度——那是版權與資料治理決策,該由法務與內容策略決定。例外是 `Google-Extended`:它同樣歸訓練型、同樣該交給法務決定,但擋掉它也會讓內容退出 Gemini App 等 Google 生成式 AI 產品(搜尋除外)的 grounding。報告要講清楚這是取捨,不能說它不影響可見度;它不影響的是 Google 搜尋與 AI Overviews、AI Mode。
 
 `OAI-SearchBot`、`PerplexityBot`、`Claude-SearchBot`、`Googlebot` 這類是**即時檢索抓取**。擋掉才會真的讓品牌從 AI 答案裡消失。
 
@@ -65,6 +65,24 @@ python3 scripts/build_report.py <audit.json>
 robots.txt 是站方**宣告**的規則;CDN 與 WAF 才是**實際執行**阻擋的地方。腳本兩層都測,報告要分開講。
 
 特別注意 `reason` 欄位裡的「差別待遇」與「疑似差別供稿」:瀏覽器 UA 拿到 200、bot 拿到 404 或只拿到十分之一的內容——這是最陰險的一種阻擋,因為它不會出現在任何 robots.txt 裡,站方通常根本不知情。抓到這種發現,把它排在建議清單第一位。
+
+實測封鎖也可能是誤報。探測只換 User-Agent,不換來源 IP;CDN 若用廠商的官方 IP 驗證 bot,可能擋下探測、卻放行真正的 bot。報告寫到實測封鎖時,要請站方對照 CDN 的 bot 日誌確認,不要直接斷言。
+
+### robots.txt 不一定管得到每個 bot
+
+`robots_txt` 是 `may_ignore` 的 bot(ChatGPT-User、Perplexity-User、Meta-ExternalFetcher、Amzn-User),官方說它們可能不理會 robots.txt。robots.txt 寫了封鎖,不能報成「已封鎖」:腳本照樣實測,判定看 `live`。客戶想擋它們的話,只改 robots.txt 不夠,要在 CDN/WAF 層處理。
+
+`declared_via` 有值,代表 robots.txt 沒點名這個 bot,宣告層改照它會遵循的另一個 bot 的規則判(Applebot 照 Googlebot)。報告要寫出來,否則站方不會懂,為什麼沒寫到 Applebot 它也被擋。
+
+### 可達不等於讀得到,短也不等於空殼
+
+狀態碼 200 只證明爬蟲拿到了回應。`static_content.state` 只看字數(`empty` 是不到 200 字元,`thin` 是不到 500 字元);內容少是不是 JavaScript 造成的,看另一個欄位:
+
+- `likely_js_shell` 是 `true`:靜態 HTML 裡有內容靠 JavaScript 渲染的證據,列在 `js_app_signals`,例如 `empty-mount:#root`(空的掛載點)、`asks-for-js:noscript`(要求開啟 JavaScript 的訊息)、`script-fills:#app`(inline script 把內容寫進去)。`state` 是 `empty` 時,不執行 JavaScript 的 AI 爬蟲實質上讀不到內容,不論狀態碼是不是 200。報告要先講這件事,擺在「放行 N/M」之前,否則會被讀成好消息;引用這些證據,修法是導入 SSR 或預先渲染。`state` 是 `thin` 時,主內容可能有一部分靠 JavaScript 才出現,重要的內容同樣建議這樣修。
+- `likely_js_shell` 是 `false`、`script_count` 是 0:這一頁不執行任何 JavaScript,爬蟲讀到的就是訪客看到的全部內容,只是頁面本來就短。不要說它是空殼,也不要建議 SSR 或預先渲染;希望它被 AI 引用的話,要補的是內容。
+- `likely_js_shell` 是 `false`、頁面有 script:兩邊都沒有證據。照實說頁面偏短;`js_app_signals` 有 `framework-data:` 開頭的項目時,說明這一頁用了 JavaScript 框架。有跑渲染比對就以 `render_gap` 為準;沒有的話,請使用者用瀏覽器打開比對,看到的文字明顯比 `main_chars` 多,才是渲染問題。
+
+只有 `likely_js_shell` 是 `true`,或渲染比對量到靜態抓不到的句子時,才建議 SSR 或預先渲染。
 
 ### 渲染落差要用句子講,不要只講比例
 
@@ -89,7 +107,7 @@ LCP / INP / CLS 是使用者體驗訊號。AI 檢索 bot 不執行互動、不�
 修復建議放在報告之後的對話裡,依這個順序排:
 
 1. 檢索型 bot 被擋(宣告層或實測層)——影響最大且通常最好修
-2. 渲染落差導致關鍵內容 AI 讀不到
+2. 渲染落差導致關鍵內容 AI 讀不到(`likely_js_shell` 是 `true`,或 `render_gap` 量到落差;只是頁面短不算)
 3. JSON-LD 語法錯誤(整塊會被忽略,等同不存在)
 4. 缺 Organization 實體或缺 `sameAs` 外部權威連結
 5. 結構化資料與可見內容不一致

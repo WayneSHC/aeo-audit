@@ -15,5 +15,8 @@ __pycache__/
 # CI 測試輸出
 tests/.ci-out/
 
+# Agensi 套件(由 agensi/build.py 產生,隨時可重組)
+dist/
+
 # 觸發率探測的原始結果(含逐題輸出,每次都不同)
 probe-result.json
