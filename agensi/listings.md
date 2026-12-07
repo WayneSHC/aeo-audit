@@ -215,7 +215,7 @@ Audit https://mysite.com to see if AI bots are blocked.
 | 附加工具 | 必要:cloro「ChatGPT answer with web search」(US$0.0037/次)、AnyAPI「Perplexity Search」(US$0.0026/次)。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。 |
 | 需求 | Python 3.9+(只用標準函式庫);買家需要 Agensi credit 支付工具呼叫。 |
 
-付費 listing 的前置:完成 KYC 與收款方式設定。30 天內退款會收回創作者分潤。
+付費 listing 上線前要接好收款方式(台灣走 Zoneless)。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
 
 ### Summary
 
