@@ -30,7 +30,8 @@ compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**
 
 2026-12-06 上架:https://www.agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality
 
-這一節的英文內容是 2026-12-07 從 Agensi 公開頁同步回來的,就是上架中的版本。相容性說明、完整標籤和平台產生的欄位,
+這一節的英文內容是 2026-12-07 從 Agensi 公開頁同步回來的,就是上架中的版本。2026-12-08 在後台補上 Demo、換掉 use cases、
+拿掉第 3 個試用請求結尾的句點,這裡已跟著改。相容性說明、完整標籤和平台產生的欄位,
 公開頁沒顯示,取自同一頁內嵌的 listing 資料。在後台改了文案,這裡要跟著改;改了 skill 本身(SKILL.md、scripts/、references/),
 要重新組裝、上傳新版,再回頭對一次這裡的說法。
 
@@ -43,7 +44,7 @@ compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**
 | 相容性 | Universal(不限定 agent),另附 Compatibility Note |
 | 附加工具 | 沒有加。之後要加的話:Strale「Page Speed Test」(2026-12-05 查到 US$0.0702/次),只在使用者要求並同意報價時呼叫;工具在 live skill 裡實際跑過才有 +10% 排名加權。加了以後,Description 的 Limitations 要補回「除非用了附加的 page-speed 工具」那半句。 |
 | 需求 | Python 3.10+、能連到受測網站;建議裝 uv(或 `pip install httpx protego beautifulsoup4`)。不需要 API key。 |
-| 沒填 | Demo(範例輸入與輸出)、logo、截圖、影片、文件網址、支援方式。Demo 要貼一次真實執行的完整輸出,等在自己的網站實跑後再補,不編造。 |
+| 沒填 | logo、截圖、影片、文件網址、支援方式。 |
 
 ### Summary
 
@@ -70,7 +71,7 @@ Delivers a prioritized fix list with evidence, robots.txt changes as a diff and 
 |---|---|---|
 | SEO and AEO consultants | A client-ready audit where every number traces back to a script, not a black-box score | Audit my client's pricing page for AI crawler access and list the top three fixes |
 | Marketers asking why ChatGPT never cites them | A plain answer on whether AI search crawlers are blocked, and what to change | Why can't Perplexity find our pricing page? |
-| Website owners worried about data scraping | See which AI training crawlers can reach your writing, kept apart from the search crawlers that bring visibility | Check which bots are allowed to train on my blog posts. |
+| Website owners worried about data scraping | See which AI training crawlers can reach your writing, kept apart from the search crawlers that bring visibility | Check which bots are allowed to train on my blog posts |
 | Developers who run the CDN or firewall | Which bot rules block AI search crawlers, with the status codes as evidence | Check whether our CDN blocks OAI-SearchBot or PerplexityBot on our home page |
 
 ### Description
@@ -129,6 +130,126 @@ No API keys, no environment variables, no telemetry. Needs an agent that can run
 Needs an agent that can run shell commands and reach the internet (Claude Code, Codex CLI, Cursor, Gemini CLI). Python 3.10+.
 ```
 
+### Demo
+
+後台「See it in action (demo)」那一區的 The request 和 The result 兩格。公開頁的標題是 Example session with this skill installed,
+預設收起,按 Show full output 才展開;Result 照 Markdown 顯示(小標題、表格、diff 區塊)。
+
+內容是 2026-12-08 對一個埋好問題的測試站首頁實跑一次的結果,數字都出自那次 audit.py 輸出的 JSON。網址寫成 example.com:
+存檔時 Agensi 擋下測試站的真實網址(listing 不能連到其他網站),所以 Result 開頭加了一句說明。
+
+Request:
+
+```
+Audit https://example.com/ for AI crawler access. It's a test site I built with some deliberate problems, so tell me what you find.
+```
+
+Result:
+
+````markdown
+## AI crawler audit: test site home page
+
+*A real run on a test site built with planted problems. Its address is shown as example.com because listings can't link to other websites.*
+
+Audited 2026-12-08 12:29 UTC · crawler list reviewed 2026-12-05 · the page returns HTTP 200 (3,716 bytes) to a browser. 21 of the 26 crawlers were requested 3 times each. The other 5 were skipped because robots.txt already blocks them.
+
+## Top 3 findings
+
+**1. Perplexity-User gets a 404 that browsers never see.** All 3 requests got 404, while a browser gets 200. robots.txt allows this crawler, so the block is on the server. Perplexity uses it to fetch pages live when someone asks a question.
+`Perplexity-User: live.status 404, blocked_samples 3 of 3`
+
+**2. DuckAssistBot gets an almost empty page, with a 200 status.** It received 61 bytes against the browser's 3,716 (2%), in all 3 requests. A status-code check would call this allowed.
+`DuckAssistBot: live.status 200, live.bytes 61, blocked_samples 3 of 3`
+
+**3. robots.txt blocks two major search crawlers, and a third by fallback.** Googlebot (Google Search, AI Overviews, AI Mode) and PerplexityBot (Perplexity's search index) are disallowed by name. Applebot isn't named, so it follows the Googlebot rules.
+`Googlebot, PerplexityBot: declared_allowed false · Applebot: declared_allowed false, declared_via "Googlebot"`
+
+The test changes only the user agent, not the IP address, so confirm findings 1 and 2 in your server or CDN logs.
+
+## Crawlers
+
+Retrieval crawlers fetch pages to answer questions:
+
+| Crawler | Vendor | robots.txt | Live, blocked | Reason |
+|---|---|---|---|---|
+| Perplexity-User | Perplexity | allowed | 3/3 | 404 for this bot, 200 for a browser |
+| DuckAssistBot | DuckDuckGo | allowed | 3/3 | 2% of the browser's content |
+| PerplexityBot | Perplexity | disallowed | not requested | blocked by robots.txt |
+| Googlebot | Google | disallowed | not requested | blocked by robots.txt |
+| Applebot | Apple | disallowed via Googlebot | not requested | not named, so it follows the Googlebot rules |
+| ChatGPT-User | OpenAI | disallowed | 0/3 | OpenAI says it may ignore robots.txt; fetched normally |
+| OAI-SearchBot | OpenAI | allowed | 0/3 | ok |
+| Claude-SearchBot | Anthropic | allowed | 0/3 | ok |
+| Claude-User | Anthropic | allowed | 0/3 | ok |
+| bingbot | Microsoft | allowed | 0/3 | ok |
+| Meta-WebIndexer | Meta | allowed | 0/3 | ok |
+| Meta-ExternalFetcher | Meta | allowed | 0/3 | ok |
+| Amzn-SearchBot | Amazon | allowed | 0/3 | ok |
+| Amzn-User | Amazon | allowed | 0/3 | ok |
+| MistralAI-Index | Mistral | allowed | 0/3 | ok |
+| MistralAI-User | Mistral | allowed | 0/3 | ok |
+| Diffbot | Diffbot | allowed | 0/3 | ok |
+
+Training crawlers collect training data. Blocking them doesn't hide a site from AI answers:
+
+| Crawler | Vendor | robots.txt | Live, blocked | Reason |
+|---|---|---|---|---|
+| Amazonbot | Amazon | allowed | 1/3 | intermittent: one HTTP 403 |
+| GPTBot | OpenAI | disallowed | not requested | blocked by robots.txt |
+| Applebot-Extended | Apple | disallowed | not requested | blocked by robots.txt |
+| Google-Extended | Google | allowed | 0/3 | ok |
+| ClaudeBot | Anthropic | allowed | 0/3 | ok |
+| CCBot | Common Crawl | allowed | 0/3 | ok |
+| Bytespider | ByteDance | allowed | 0/3 | ok |
+| Meta-ExternalAgent | Meta | allowed | 0/3 | ok |
+| MistralAI-Training | Mistral | allowed | 0/3 | ok |
+
+- ChatGPT-User's Disallow is not a block. Keeping it out would take a server or CDN rule. Visibility in ChatGPT search depends on OAI-SearchBot, which is allowed.
+- Amazonbot was blocked 1 time in 3. That pattern usually comes from probabilistic bot detection, not site policy. Re-run before acting on it.
+- Blocking GPTBot and Applebot-Extended is a copyright call, not a visibility problem. The exception to watch is Google-Extended: blocking it would also take the page out of grounding in Google's AI products outside Search, such as the Gemini app. Google Search, AI Overviews and AI Mode aren't affected.
+
+## Readability and structured data
+
+- The static HTML has 1,452 characters of main content (`state: ok`). `likely_js_shell` is false and the page runs no scripts (`script_count: 0`), so any crawler that gets the page sees what a visitor sees.
+- JSON-LD has an Organization with an `@id` and 2 `sameAs` links, plus a FAQPage.
+- The third JSON-LD block (`block: 2`, counting from 0) fails to parse: `invalid JSON: Expecting property name enclosed in double quotes: line 6 column 1 (char 124)`. Search engines ignore the whole block.
+- One FAQ answer exists only in the markup. The answer to "Does this site describe a real business?" (it starts "No. This answer is published only in the structured data and…") isn't in the visible text.
+
+## Not measured in this edition
+
+Rendered vs. static comparison, and Core Web Vitals. Empty JavaScript shells are still caught from the static HTML. Googlebot renders JavaScript, but most AI retrieval crawlers don't.
+
+## Fix list
+
+1. **Unblock the retrieval crawlers.** Remove the server or CDN rules that send Perplexity-User a 404 and DuckAssistBot a near-empty page. Then change robots.txt. Applebot follows Googlebot, so this unblocks it too:
+
+```diff
+--- a/robots.txt
++++ b/robots.txt
+@@ -5,6 +5,2 @@
+ 
+-# A retrieval crawler, disallowed by name
+-User-agent: PerplexityBot
+-Disallow: /
+-
+ # A training crawler, disallowed by name
+@@ -17,6 +13,2 @@
+ 
+-# A search crawler, disallowed by name
+-User-agent: Googlebot
+-Disallow: /
+-
+ # A training control token
+```
+
+2. **JavaScript rendering:** nothing to do. The page doesn't depend on JavaScript.
+3. **Fix the broken JSON-LD block.** The parser expected a quoted property name at line 6, column 1, which usually means a trailing comma before a closing brace.
+4. **Organization, `@id` and `sameAs`:** already in place.
+5. **Match the FAQ markup to the page.** Show that answer on the page or drop it from the FAQPage. Don't expect FAQ rich results from it, since Google limited them in 2023. The benefit is that language models can read it.
+
+This is a single-point-in-time check of technical reachability. It does not measure how often AI answers actually cite the site.
+````
+
 ### Tags
 
 存了 14 個,公開頁只顯示前 8 個。前 4 個不在草稿裡,是平台加的;後 10 個是草稿的標籤。
@@ -175,24 +296,27 @@ A weighted score nobody can check turns the audit back into a black box. You get
 **Can a live block be a false positive?**
 Yes. The test changes only the user agent, not the IP address, so a CDN that verifies crawlers by IP may block the test and still let the real crawler through. Confirm live blocks in your CDN's bot logs.
 
+### Use cases
+
+後台「Tags, Categories, Usecases」那一區(預設收起),一行一格,共 4 格。公開頁沒顯示。
+原本是平台產生的 4 句,2026-12-08 換成下面這 4 句。
+
+```
+Check whether the crawlers behind ChatGPT, Perplexity and Claude can reach and read a page
+Find CDN or firewall rules that block AI crawlers even when robots.txt allows them
+Tell training crawlers like GPTBot apart from search crawlers like OAI-SearchBot
+Catch broken JSON-LD and FAQ markup that doesn't match the visible page
+```
+
 ### 不是我們寫的欄位
 
-下面三個欄位存在 listing 資料裡,草稿沒有,公開頁也沒顯示。best_for 是平台自動產生的(資料裡有產生時間)。
-usage_example 拿 mysite.com 當例子,這是真的網域,不是保留給範例用的 example.com;後台能改的話,換成 example.com 或自己的網站。
+下面兩個欄位存在 listing 資料裡,草稿沒有,公開頁也沒顯示。best_for 是平台自動產生的(資料裡有產生時間)。
+usage_example 拿 mysite.com 當例子,這是真的網域,不是保留給範例用的 example.com。2026-12-08 查過,編輯頁沒有這一欄,改不了。
 
 best_for:
 
 ```
 Audits a URL’s robots.txt and responses from 26 AI crawlers, returning findings and fixes.
-```
-
-use_cases:
-
-```
-Identify why a site is missing from AI search engine citations
-Verify if a firewall is accidentally blocking legitimate AI retrieval bots
-Audit hidden data tags for syntax errors that confuse AI models
-Differentiate between AI training bots and AI search bots in site settings
 ```
 
 usage_example:
