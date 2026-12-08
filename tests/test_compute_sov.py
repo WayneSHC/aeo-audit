@@ -79,7 +79,8 @@ PPLX_LIKE = {
 def check_parse(c: Checker, m) -> None:
     r = m.parse_tool_response(CLORO_LIKE)
     c.eq("cloro:答案取自 text", r.get("answer"), CLORO_LIKE["text"])
-    # citationPills 是答案裡的行內引用,語意對應 measure.py 取 OpenAI url_citation 的做法。
+    # citationPills 照說明是答案裡的行內引用,語意對應 measure.py 取 OpenAI url_citation 的做法。
+    # 實錄裡它可能和 sources 列一樣的網址;這裡只驗優先序。
     c.eq("cloro:引用優先取 citationPills", r.get("citations"),
          ["https://www.example.com/pricing", "https://news.site/review"])
     c.eq("cloro:記錄引用取自哪個欄位", r.get("citation_field"), "citationPills")
@@ -175,6 +176,77 @@ def check_scoring(c: Checker, m) -> None:
     c.true("採樣少於 3 次要加警語", m.estimate_cost(5, 1, {"chatgpt": 0.0037}).get("warning"))
 
 
+def check_mentions(c: Checker, m) -> None:
+    """提及只看答案本文,不看引用標記。
+
+    2026-12-08 透過 Agensi 試跑時,AnyAPI 的 Perplexity 答案在本文後面接參考式連結的
+    定義行([n]: 網址 "來源標題"),本文裡用 ([網域][n]) 標出來源。這些字也被拿去比對
+    品牌名:來源標題裡有品牌名就算提及;答案只要引用品牌網域,網域裡的字樣也會對上
+    品牌名,「有引用、沒提及」就永遠量不到。OpenAI 的答案則用 [網域](網址) 標來源。
+    """
+    names = ["Example", "範例"]
+
+    answer = ("常見選擇有兩類，一是雲端記帳軟體。([review.site][1])\n\n"
+              "[1]: https://review.site/compare \"記帳軟體比較：Acme Ledger、範例記帳\"\n")
+    s = m.score_answer(answer, ["https://review.site/compare"], "example.com", names)
+    c.false("參考來源標題裡的品牌名不算提及", s["brand_mentioned"])
+    c.eq("樣本保留原始答案,不刪標記", s["answer"], answer)
+
+    answer = ("月租方案從每月 700 元起。([app.example.com][1])\n\n"
+              "[1]: https://app.example.com/pricing \"Pricing\"\n")
+    s = m.score_answer(answer, ["https://app.example.com/pricing"], "example.com", names)
+    c.true("網域標記的那筆確實被引用", s["brand_cited"])
+    c.false("網域標記裡的品牌字樣不算提及(量得到有引用、沒提及)", s["brand_mentioned"])
+
+    s = m.score_answer("月租 700 元([example.com](https://example.com/p?utm_source=openai))。",
+                       ["https://example.com/p"], "example.com", names)
+    c.false("連結文字只是網域時不算提及", s["brand_mentioned"])
+
+    s = m.score_answer("詳見 https://www.example.com/pricing 。", [], "example.com", names)
+    c.false("裸網址裡的品牌字樣不算提及", s["brand_mentioned"])
+
+    s = m.score_answer("可以參考[範例記帳的價目表](https://example.com/p)。",
+                       ["https://example.com/p"], "example.com", names)
+    c.true("連結文字是本文時照算提及", s["brand_mentioned"])
+
+    s = m.score_answer("範例記帳最便宜。([review.site][1])\n\n"
+                       "[1]: https://review.site/x \"比較\"\n", [], "example.com", names)
+    c.true("本文提到品牌時,有標記也照算提及", s["brand_mentioned"])
+
+    s = m.score_answer("Example Books is commonly recommended [1][2].", [], "example.com",
+                       ["Example Books"])
+    c.true("數字引用標記不影響本文的提及", s["brand_mentioned"])
+
+
+# AnyAPI 找不到答案時的實際外殼(2026-12-08 試跑錄到,job_id 換成假的)。
+# 外層 status 是 succeeded,沒有扣款;真正的訊號是內層的 found: false。
+ANYAPI_NOT_FOUND = {
+    "tool_name": "AnyAPI Perplexity Search", "job_id": "00000000-0000-0000-0000-000000000000",
+    "tool_id": "anyapi:perplexity.search", "status": "succeeded", "charged_usd": 0, "files": [],
+    "data": {"data": None, "found": False, "reason": "not_found",
+             "reasonDetail": {"message": "The source returned nothing for this input. "
+                                         "A not-found answer is not billed."}},
+}
+
+
+def check_not_found(c: Checker, m) -> None:
+    r = m.parse_tool_response(ANYAPI_NOT_FOUND)
+    c.true("found=false 記為失敗樣本", "error" in r)
+    err = r.get("error", "")
+    c.true("失敗原因說明是工具沒找到答案", err.startswith("tool found no answer"))
+    c.true("失敗原因保留 reason", "not_found" in err)
+    # 「認不得的格式」會讓 agent 照 SKILL.md 手動補答案,但這種結果根本沒有答案。
+    c.false("不能說成認不得的格式", "could not find answer text" in err)
+
+    results = m.score_records(
+        [{"query": "q", "engine": "perplexity", "tool": "anyapi", "response": ANYAPI_NOT_FOUND},
+         {"query": "q", "engine": "perplexity", "tool": "anyapi", "response": PPLX_LIKE}],
+        "example.com", ["Example Books"])
+    s = results[0]["engines"]["perplexity"]["summary"]
+    c.eq("沒找到答案的樣本不進分母", s["usable_samples"], 1)
+    c.eq("沒找到答案的樣本記為失敗", s["failed_samples"], 1)
+
+
 def check_recorded(c: Checker, m) -> int:
     """真實錄製的工具輸出。合成 fixture 只能證明「照說明的格式送進來時解析得對」,
     驗不到說明與實際輸出的落差;這一段就是補那個落差的地方。"""
@@ -263,6 +335,8 @@ def main() -> int:
     c = Checker()
     check_parse(c, m)
     check_scoring(c, m)
+    check_mentions(c, m)
+    check_not_found(c, m)
     check_cli(c)
     n = check_recorded(c, m)
     if n:

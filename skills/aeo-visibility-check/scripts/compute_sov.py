@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 from collections import Counter
@@ -103,6 +104,39 @@ def text_of(content) -> str:
     return "" if content is None else str(content)
 
 
+# 答案文字裡的引用標記。比對品牌提及之前先拿掉,只看本文。
+# 2026-12-08 透過 Agensi 試跑:AnyAPI 的 Perplexity 答案在本文後面接參考式連結的定義行
+# ([n]: 網址 "來源標題"),本文用 ([網域][n]) 標來源;OpenAI 的答案用 [網域](網址)。
+# 不拿掉的話,來源標題裡的品牌名、網域裡的品牌字樣都會被算成提及,
+# 「有引用、沒提及」也就永遠量不到。
+_REF_DEFINITION = re.compile(r"^[ \t]*\[[^\]\n]+\]:[ \t]*<?https?://.*$",
+                             re.MULTILINE | re.IGNORECASE)
+_INLINE_LINK = re.compile(r"\[([^\]\n]*)\]\([ \t]*<?https?://[^)\n]*\)", re.IGNORECASE)
+_REFERENCE_LINK = re.compile(r"\[([^\]\n]+)\]\[[^\]\n]*\]")
+_BARE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+# 連結文字只是網域或數字時,它是來源標記,不是本文。
+_MARKER_TEXT = re.compile(r"^(?:\d+|(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?)$",
+                          re.IGNORECASE)
+
+
+def _keep_link_text(match) -> str:
+    text = match.group(1).strip()
+    return "" if _MARKER_TEXT.match(text) else text
+
+
+def strip_citation_markup(text: str) -> str:
+    """拿掉引用標記,只留本文:參考式連結的定義行、連結網址、只是網域的連結文字、裸網址。
+
+    只用在提及比對,存下來的答案原文不動。連結文字是本文時(例如「範例記帳的價目表」)
+    文字照留,照算提及。品牌名本身就是網域的(例如 Booking.com),只出現在連結文字裡時
+    分不出是本文還是來源標記,一律當成來源標記,不算提及。
+    """
+    text = _REF_DEFINITION.sub("", text)
+    text = _INLINE_LINK.sub(_keep_link_text, text)
+    text = _REFERENCE_LINK.sub(_keep_link_text, text)
+    return _BARE_URL.sub("", text)
+
+
 # --------------------------------------------------------------------------
 # 單次回答 → 樣本
 # --------------------------------------------------------------------------
@@ -113,7 +147,7 @@ def score_answer(answer, citations: list, brand_domain: str, brand_names: list[s
     # 來源若自己給了權威網域(Gemini)就用它,否則從 URL 推。
     raw = citation_domains if citation_domains is not None else [domain_of(u) for u in citations]
     domains = [d for d in raw if d and d not in OPAQUE_DOMAINS]
-    lowered = answer.lower()
+    lowered = strip_citation_markup(answer).lower()
     return {
         "answer": answer,
         "answer_chars": len(answer),
@@ -221,6 +255,8 @@ ANSWER_KEYS = ("answer", "text", "answerMarkdown", "answer_markdown", "markdown"
 # 引用網址的欄位,依優先序。行內引用(citationPills)排第一:那是答案裡實際標出的
 # 來源,語意對應 measure.py 取 OpenAI url_citation 的做法。sources 是「查過的來源」,
 # 範圍較寬,只在沒有行內引用時才退回使用,並在樣本裡記下用的是哪個欄位。
+# 2026-12-08 透過 Agensi 錄到的一筆 cloro 輸出裡,citationPills 的網址和 sources
+# 完全一樣(含標 footnote 的),所以這個順序不保證比較窄:引用率算的是「列在答案的來源裡」。
 CITATION_KEYS = ("citationPills", "citations", "sources", "search_results", "references")
 
 # 平台或 MCP 常見的外殼。structuredContent 排在 content 前面:前者是物件本身,
@@ -314,6 +350,13 @@ def parse_tool_response(payload, _depth: int = 0) -> dict:
         return {"answer": value, "citations": urls, "citation_field": field}
     if answers:
         return {"error": "tool returned an empty answer"}
+
+    # 工具明說沒找到答案(AnyAPI 的 not_found:外層 status 是 succeeded,也不扣款)。
+    # 這是失敗樣本,不是認不得的格式;說成後者,agent 會以為要手動補一份答案。
+    if payload.get("found") is False:
+        reason = payload.get("reason")
+        detail = f", reason: {reason}" if isinstance(reason, str) and reason else ""
+        return {"error": f"tool found no answer for this input (found: false{detail})"}
 
     for key in WRAPPER_KEYS:
         if payload.get(key) not in (None, "", [], {}):
