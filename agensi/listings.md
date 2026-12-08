@@ -361,7 +361,7 @@ Ask ChatGPT the same question ten times and you get ten different answers. One s
 
 **What you get**
 
-- **Citation rate and mention rate per question and engine, kept apart.** "Mentioned but not linked" is the most common pattern and the most fixable one.
+- **Citation rate and mention rate per question and engine, kept apart.** "Mentioned but not cited" is the most common pattern and the most fixable one.
 - **Spread (standard deviation)**, so you can tell a real change from noise.
 - **Share of voice:** every domain the answers cite, ranked, whether competitors, media or forums.
 - **A fact-check of what the AI says about you** (prices, plans, terms), labelled correct, wrong, outdated or unverifiable, with the cited source behind each error.

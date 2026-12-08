@@ -80,21 +80,32 @@ A first small run of about 5 questions, to check that the questions work, is a g
 
 ### 4. Collect the answers
 
-For each question, engine and sample, call `run_tool` with the question **exactly as approved**. Don't add instructions such as "cite your sources" or "list brands", because that changes what you are measuring. Use the same tool settings, such as country or language, for every call and note them for the report. Every sample must be its own call.
+For each question, engine and sample, get a quote with `quote_tool` and run it with `run_tool`, using the question **exactly as approved**. Don't add instructions such as "cite your sources" or "list brands", because that changes what you are measuring. Use the same tool settings, such as country or language, for every call and note them for the report. Every sample must be its own call.
 
-Immediately after each call, append one line to `responses.jsonl`:
+These answers are not failures, and none of them uses up a retry:
+
+- **The job is still running.** Call `check_job` with its `job_id` until it finishes. Save the finished result that `check_job` returns.
+- **The price changed since the quote.** Nothing was charged. Get a new quote for the same call and run it. If the Perplexity tool answers this way again, quote it once more with `route` set to one of the values the tool lists. Keep that route for the rest of the run, so every sample is collected the same way, and note it in the report. If a new quote costs more than the price the user approved, ask before running it.
+- **The quote says the tool is busy.** Nothing was charged. Wait a minute or two and quote again. Collect other calls, such as the other engine's, in the meantime.
+- **An Agensi call times out.** The connection timed out, not necessarily the tool. A job keeps running when `check_job` times out: check it again later. Running the same quote again with `run_tool` is safe, because it returns that run and never charges twice. If `quote_tool` times out, quote again.
+
+This answer is a failure, although nothing is charged:
+
+- **The tool found no answer.** The result has no answer text and says `"found": false`, for example with `"reason": "not_found"`. The Perplexity tool does this fairly often. Retry it like any failed call, with the same settings and route.
+
+Each sample gets exactly one line in `responses.jsonl`. Append it as soon as the sample has its final result:
 
 ```json
 {"query": "<the question>", "engine": "chatgpt", "tool": "cloro", "sample": 1, "response": <the tool result exactly as returned>}
 ```
 
-If a call fails, record the failure and move on. Failures are reported, never hidden:
+If a call fails, retry it once. If the retry works, its result is the sample; keep a count of retried calls for the report. If the retry fails too, record the failure and move on. Failures are reported, never hidden:
 
 ```json
 {"query": "<the question>", "engine": "perplexity", "tool": "anyapi", "sample": 2, "error": "<the error message>"}
 ```
 
-Retry a failed call at most once.
+A result that says `"found": false` can also be saved as `response`, exactly as returned. The script reports it as `tool found no answer for this input` and counts it as a failed sample.
 
 ### 5. Score
 
@@ -106,6 +117,8 @@ python3 scripts/compute_sov.py score responses.jsonl \
 The script prints one line per question and engine and the path of `sov.json`.
 
 If some samples come back as `could not find answer text in tool output (top-level keys: ...)`, that tool's output format is one the script doesn't recognise. For those records only, replace `response` with `{"answer": "<the answer text, copied exactly>", "citations": ["<each cited URL, exactly as returned>"]}` and run `score` again. Copy, never paraphrase, and tell the user you did this.
+
+A sample reported as `tool found no answer for this input` is different. The tool returned no answer, so there is nothing to copy: leave it as a failed sample.
 
 ### 6. Fact-check the answers that mention the brand
 
@@ -128,14 +141,14 @@ For each question:
 Then:
 
 - give the overall share of voice (`overall_share_of_voice`) and where the brand ranks,
-- report failed samples whenever `failed_samples` is above zero, saying how many and why,
+- report failed samples whenever `failed_samples` is above zero, saying how many and why, and say how many calls had to be retried,
 - mark any row with fewer than 3 usable samples as low confidence.
 
 End with this sentence: "These results are a proxy measurement and a single-point-in-time snapshot. AI answers are not deterministic, so reading a trend needs repeated measurements."
 
 ## Judgment rules
 
-- **Citation and mention are different.** `citation_rate` counts answers that link to the brand's domain or one of its subdomains. `mention_rate` counts answers that name the brand, with or without a link. High mentions with low citations is the most common and most fixable pattern: the AI knows the brand but sends the traffic elsewhere. It usually means the brand's facts live on third-party sites and its own pages don't offer answers worth citing.
+- **Citation and mention are different.** `citation_rate` counts answers whose sources include the brand's domain or one of its subdomains. The tools' source lists can include pages the answer text never marks inline, so read a citation as "listed among the answer's sources", not "linked in the text". `mention_rate` counts answers whose own text names the brand, whether or not its site is among the sources. Source titles, link addresses and links whose text is only a domain don't count, because they are citation markers, not the answer naming the brand. High mentions with low citations is the most common and most fixable pattern: the AI knows the brand but sends the traffic elsewhere. It usually means the brand's facts live on third-party sites and its own pages don't offer answers worth citing.
 - **Share of voice is the most useful part.** It lists **every** cited domain, not just the brand's. Check three things:
   - Are the top domains competitors, or media, forums and comparison sites? The latter means no brand owns the category yet, which is an opportunity.
   - Where does the brand rank, and how big is the gap?
@@ -162,7 +175,7 @@ End with this sentence: "These results are a proxy measurement and a single-poin
 | `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `brand_cited`, `brand_mentioned`, `citation_field`, or `error` |
 | `overall_share_of_voice` | Top 25 cited domains across all answers. Each answer counts a domain once. |
 
-`citation_field` records where the citations were taken from. `citationPills` are the inline citations in a ChatGPT answer. When an answer has none, the script falls back to `sources` and records that.
+`citation_field` records which list the citations were taken from. For ChatGPT answers the script uses `citationPills` and falls back to `sources` when an answer has none. Despite the name, `citationPills` can list every source the answer shows, not only the ones marked in the text.
 
 ## Out of scope
 
