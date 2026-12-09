@@ -89,6 +89,27 @@ def normalize_brand_domain(raw: str) -> str:
     return domain_of("//" + s)
 
 
+def parse_brand_domains(raw: str) -> list[str]:
+    """逗號分隔的品牌網域 → 正規化、去掉重複的清單,順序照輸入。
+
+    品牌常有不只一個網站(地區網域、產品網站),而 example.com.tw 不是 example.com
+    的子網域,只給一個就會漏算引用。讀不出網域的項目直接報錯,不默默略過:
+    少算一個網域,引用率就會被低估,而且報告上看不出來。
+    """
+    domains: list[str] = []
+    for item in raw.split(","):
+        if not item.strip():
+            continue
+        domain = normalize_brand_domain(item)
+        if not domain:
+            raise ValueError(f"cannot read a domain from {item.strip()!r}")
+        if domain not in domains:
+            domains.append(domain)
+    if not domains:
+        raise ValueError(f"cannot read a domain from {raw!r}")
+    return domains
+
+
 def text_of(content) -> str:
     """把回答內容收斂成字串。
 
@@ -137,25 +158,53 @@ def strip_citation_markup(text: str) -> str:
     return _BARE_URL.sub("", text)
 
 
+# 答案文字裡寫出的網址只取主機名。主機名只收英數、連字號和點,遇到別的字元就停,
+# 緊接在網址後面的中文句號、括號、引號才不會被當成網域的一部分。
+_TEXT_URL_HOST = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE)
+
+
+def text_link_domains(text: str) -> list[str]:
+    """答案本文自己寫出的連結(參考行、行內連結、裸網址)的網域,依首次出現順序、不重複。
+
+    2026-12-09 透過 Agensi 實跑:AnyAPI 的 Perplexity 工具,citations 是搜尋結果(常常十個
+    左右),答案只用到其中幾個,用到的寫在本文後面的參考行。只看 citations,答案沒用到的頁面
+    也會算成引用(那次 60 筆答案,品牌在 citations 裡 30 筆,本文連到品牌 14 筆)。
+    cloro 的 ChatGPT 答案本文不帶網址,來源另外放在 citationPills,這裡會是空的。
+    """
+    domains: list[str] = []
+    for host in _TEXT_URL_HOST.findall(text):
+        host = host.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host not in OPAQUE_DOMAINS and host not in domains:
+            domains.append(host)
+    return domains
+
+
 # --------------------------------------------------------------------------
 # 單次回答 → 樣本
 # --------------------------------------------------------------------------
 
-def score_answer(answer, citations: list, brand_domain: str, brand_names: list[str],
+def score_answer(answer, citations: list, brand_domain: str | list[str], brand_names: list[str],
                  citation_domains: list[str] | None = None) -> dict:
+    """brand_domain 可以是一個網域,也可以是好幾個(引用任何一個都算品牌被引用)。"""
     answer = text_of(answer)
+    brands = [brand_domain] if isinstance(brand_domain, str) else list(brand_domain)
     # 來源若自己給了權威網域(Gemini)就用它,否則從 URL 推。
     raw = citation_domains if citation_domains is not None else [domain_of(u) for u in citations]
     domains = [d for d in raw if d and d not in OPAQUE_DOMAINS]
+    linked = text_link_domains(answer)
     lowered = strip_citation_markup(answer).lower()
     return {
         "answer": answer,
         "answer_chars": len(answer),
         "citations": citations,
         "cited_domains": domains,
+        "text_link_domains": linked,
         # 三種狀態要分開記:被引用(有連結)、僅被提及(無連結)、完全未出現。
         # 「提及但沒連結」是很常見也很可惜的狀態,合併統計會看不見。
-        "brand_cited": any(domain_matches(d, brand_domain) for d in domains),
+        "brand_cited": any(domain_matches(d, b) for d in domains for b in brands),
+        "brand_linked_in_text": any(domain_matches(d, b) for d in linked for b in brands),
         "brand_mentioned": any(n.lower() in lowered for n in brand_names),
     }
 
@@ -189,26 +238,36 @@ def summarize(samples: list[dict]) -> dict:
         "citation_stdev": round(statistics.pstdev(cited), 3) if len(ok) > 1 else 0.0,
         "share_of_voice": rank_domains(
             Counter(d for s in ok for d in set(s["cited_domains"])), 15),
+        # 只看答案本文自己寫出的連結。沒有一筆答案的本文帶連結時(cloro 的 ChatGPT 答案就是),
+        # 這個比率量不到東西,記成 None,不記成 0。有的話,本文沒連結的答案照樣算在分母。
+        "text_link_rate": (round(sum(1 for s in ok if s.get("brand_linked_in_text")) / len(ok), 3)
+                           if any(s.get("text_link_domains") for s in ok) else None),
+        "text_link_share_of_voice": rank_domains(
+            Counter(d for s in ok for d in set(s.get("text_link_domains", []))), 15),
     }
 
 
-def overall_share_of_voice(results: list[dict], top: int = 25) -> list:
+def overall_share_of_voice(results: list[dict], top: int = 25,
+                           field: str = "cited_domains") -> list:
     counter = Counter(
         d for r in results for e in r["engines"].values()
-        for s in e["samples"] if "error" not in s for d in set(s["cited_domains"]))
+        for s in e["samples"] if "error" not in s for d in set(s.get(field, [])))
     return rank_domains(counter, top)
 
 
 def build_document(*, results: list[dict], brand_domain: str, brand_domain_input: str,
                    brand_names: list[str], engines_used: dict, engines_skipped: dict,
-                   samples_per_query_per_engine: int, cost_estimate, caveat: str) -> dict:
+                   samples_per_query_per_engine: int, cost_estimate, caveat: str,
+                   brand_domains: list[str] | None = None) -> dict:
     return {
         "tool": "aeo-visibility-check",
         "schema_version": 1,
         "measured_at": now_iso(),
         "measurement_type": "proxy",
         "measurement_caveat": caveat,
+        # brand_domain 留著給只讀單一網域的程式;完整清單在 brand_domains。
         "brand_domain": brand_domain,
+        "brand_domains": brand_domains or [brand_domain],
         "brand_domain_input": brand_domain_input,
         "brand_names": brand_names,
         "engines_used": engines_used,
@@ -216,6 +275,7 @@ def build_document(*, results: list[dict], brand_domain: str, brand_domain_input
         "samples_per_query_per_engine": samples_per_query_per_engine,
         "cost_estimate": cost_estimate,
         "overall_share_of_voice": overall_share_of_voice(results, 25),
+        "overall_text_link_share_of_voice": overall_share_of_voice(results, 25, "text_link_domains"),
         "results": results,
     }
 
@@ -358,6 +418,13 @@ def parse_tool_response(payload, _depth: int = 0) -> dict:
         detail = f", reason: {reason}" if isinstance(reason, str) and reason else ""
         return {"error": f"tool found no answer for this input (found: false{detail})"}
 
+    # Agensi 的批次結果(一次報價包多次呼叫):results 裡每一項是一次呼叫。
+    # 整批存成一筆會把多個樣本算成一個;說成認不得的格式,agent 會手動抄成一份答案。
+    results = payload.get("results")
+    if isinstance(results, list) and ("batch_id" in payload or payload.get("status") == "batch"):
+        return {"error": f"tool output is a whole batch ({len(results)} uses), not one answer; "
+                         "save each entry of results as its own sample"}
+
     for key in WRAPPER_KEYS:
         if payload.get(key) not in (None, "", [], {}):
             return parse_tool_response(payload[key], _depth + 1)
@@ -395,7 +462,7 @@ def load_responses(path: Path) -> list[dict]:
     return records
 
 
-def _score_record(rec: dict, brand_domain: str, brand_names: list[str]) -> dict:
+def _score_record(rec: dict, brand_domain: str | list[str], brand_names: list[str]) -> dict:
     if rec.get("error"):
         return {"error": _error_text(rec["error"])}
     if "response" not in rec:
@@ -409,7 +476,8 @@ def _score_record(rec: dict, brand_domain: str, brand_names: list[str]) -> dict:
     return sample
 
 
-def score_records(records: list[dict], brand_domain: str, brand_names: list[str]) -> list[dict]:
+def score_records(records: list[dict], brand_domain: str | list[str],
+                  brand_names: list[str]) -> list[dict]:
     rows: dict[str, dict] = {}
     for rec in records:
         query, engine = rec["query"].strip(), rec["engine"].strip()
@@ -452,7 +520,9 @@ def main(argv: list[str] | None = None) -> int:
     sc = sub.add_parser("score", help="score a JSONL file of collected answers")
     sc.add_argument("responses", help="JSONL, one object per answer: query, engine, and "
                                       "response (the tool output as returned) or error")
-    sc.add_argument("--brand-domain", required=True, help="e.g. example.com")
+    sc.add_argument("--brand-domain", required=True,
+                    help="e.g. example.com; comma-separated if the brand has several sites, "
+                         "e.g. example.com,example.net")
     sc.add_argument("--brand-names", default="",
                     help="comma-separated brand names and aliases used to detect mentions")
     sc.add_argument("-o", "--out", default=None, help="output JSON path")
@@ -470,15 +540,17 @@ def main(argv: list[str] | None = None) -> int:
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    brand_domain = normalize_brand_domain(args.brand_domain)
-    if not brand_domain:
-        print(f"error: cannot read a domain from {args.brand_domain!r}", file=sys.stderr)
+    try:
+        brand_domains = parse_brand_domains(args.brand_domain)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
+    brand_domain = brand_domains[0]
     brand_names = [n.strip() for n in args.brand_names.split(",") if n.strip()]
     if not brand_names:
         print("warning: no --brand-names given, so every mention_rate will be 0", file=sys.stderr)
 
-    results = score_records(records, brand_domain, brand_names)
+    results = score_records(records, brand_domains, brand_names)
     tools: dict[str, set] = {}
     for rec in records:
         tools.setdefault(rec["engine"].strip(), set()).add(str(rec.get("tool") or "").strip())
@@ -486,7 +558,8 @@ def main(argv: list[str] | None = None) -> int:
     max_samples = max(len(c["samples"]) for r in results for c in r["engines"].values())
 
     doc = build_document(
-        results=results, brand_domain=brand_domain, brand_domain_input=args.brand_domain,
+        results=results, brand_domain=brand_domain, brand_domains=brand_domains,
+        brand_domain_input=args.brand_domain,
         brand_names=brand_names, engines_used=engines_used, engines_skipped={},
         samples_per_query_per_engine=max_samples, cost_estimate=None, caveat=CAVEAT)
 

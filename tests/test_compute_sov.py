@@ -247,6 +247,65 @@ def check_not_found(c: Checker, m) -> None:
     c.eq("沒找到答案的樣本記為失敗", s["failed_samples"], 1)
 
 
+# Agensi 批次(quote_tool 的 requests)的外殼,照 2026-12-08 實際拿到的形狀縮短,job_id 換成假的。
+# results 裡每一項是一次呼叫,項目裡的 data 和單次呼叫的 data 一樣。
+BATCH_CLORO_USE = {
+    "use": 1, "job_id": "00000000-0000-0000-0000-000000000001",
+    "tool_id": "cloro.ai-search.chatgpt.scrape", "status": "succeeded", "files": [],
+    "data": {"result": {"text": "Example Books 適合五人以下的團隊。",
+                        "sources": [{"url": "https://news.site/review", "label": "評測",
+                                     "footnote": False, "position": 1}],
+                        "citationPills": [{"url": "https://www.example.com/pricing",
+                                           "domain": "example.com", "position": 2}]},
+             "success": True},
+}
+BATCH_ANYAPI_USE = {
+    "use": 2, "job_id": "00000000-0000-0000-0000-000000000002",
+    "tool_id": "anyapi:perplexity.search", "status": "succeeded", "files": [],
+    "data": {"data": {"answer": "常見的選擇有 Acme Ledger。([news.site][1])\n\n"
+                                "[1]: https://news.site/review \"評測\"\n",
+                      "prompt": "q",
+                      "citations": [{"url": "https://news.site/review", "title": "評測",
+                                     "snippet": "…"}]},
+             "found": True},
+}
+WHOLE_BATCH = {
+    "status": "batch", "batch_id": "00000000-0000-0000-0000-000000000000",
+    "tool_name": "ChatGPT answer with web search", "uses": 2, "done": 2, "failed": 0,
+    "pending": 0, "message": "All 2 uses finished.",
+    "results": [BATCH_CLORO_USE, dict(BATCH_CLORO_USE, use=2)],
+}
+
+
+def check_batch(c: Checker, m) -> None:
+    r = m.parse_tool_response(BATCH_CLORO_USE)
+    c.eq("批次裡的單次結果(cloro):答案取自 text", r.get("answer"),
+         BATCH_CLORO_USE["data"]["result"]["text"])
+    c.eq("批次裡的單次結果(cloro):引用取自 citationPills", r.get("citations"),
+         ["https://www.example.com/pricing"])
+    r = m.parse_tool_response(BATCH_ANYAPI_USE)
+    c.eq("批次裡的單次結果(AnyAPI):引用取自 citations", r.get("citations"),
+         ["https://news.site/review"])
+
+    # 整批存成一筆,會把多個樣本當成一個。要明講,不能說成認不得的格式:
+    # 照 SKILL.md,agent 遇到後者會手動抄一份答案,那就只剩一個樣本。
+    r = m.parse_tool_response(WHOLE_BATCH)
+    err = r.get("error", "")
+    c.true("整批存成一筆:記為失敗", "error" in r)
+    c.true("整批存成一筆:錯誤說明是整批", "whole batch" in err)
+    c.true("整批存成一筆:錯誤寫出有幾次呼叫", "2 uses" in err)
+    c.false("整批存成一筆:不能說成認不得的格式", "could not find answer text" in err)
+
+    # SKILL.md 第 4 步的短格式:只存答案全文和引用網址。Perplexity 沒引用任何頁面時清單是空的。
+    s = m.score_records(
+        [{"query": "q", "engine": "perplexity", "tool": "anyapi",
+          "response": {"answer": "Example Books 最便宜。", "citations": []}}],
+        "example.com", ["Example Books"])[0]["engines"]["perplexity"]["summary"]
+    c.eq("短格式、沒有引用:照算可用樣本", s["usable_samples"], 1)
+    c.eq("短格式、沒有引用:引用率是 0", s["citation_rate"], 0.0)
+    c.eq("短格式、沒有引用:提及照算", s["mention_rate"], 1.0)
+
+
 def check_recorded(c: Checker, m) -> int:
     """真實錄製的工具輸出。合成 fixture 只能證明「照說明的格式送進來時解析得對」,
     驗不到說明與實際輸出的落差;這一段就是補那個落差的地方。"""
@@ -296,6 +355,7 @@ def check_cli(c: Checker) -> None:
             c.true("輸出附上代理量測註記", d.get("measurement_caveat"))
             c.eq("品牌網域已正規化", d.get("brand_domain"), "example.com")
             c.eq("保留使用者原始輸入", d.get("brand_domain_input"), "https://www.example.com/")
+            c.eq("只給一個網域時也列在 brand_domains", d.get("brand_domains"), ["example.com"])
             c.eq("記錄每個引擎用了哪個工具", d.get("engines_used"),
                  {"chatgpt": "cloro", "perplexity": "anyapi"})
             c.eq("記錄每題每引擎的最大採樣數", d.get("samples_per_query_per_engine"), 2)
@@ -330,6 +390,135 @@ def check_cli(c: Checker) -> None:
         c.eq("價格格式錯誤時拒絕執行", p.returncode, 2)
 
 
+def check_brand_domain_matching(c: Checker, m) -> None:
+    """品牌有好幾個網域時(例如另有地區網域),引用任何一個都算品牌被引用。
+
+    example.com.tw 不是 example.com 的子網域,只給一個網域會把它漏掉。
+    """
+    s = m.score_answer("Plain text.", ["https://notexample.com.tw/a"],
+                       ["example.com", "example.com.tw"], [])
+    c.false("第二個品牌網域也逐段比對,前綴相似的網域不算", s["brand_cited"])
+
+
+def check_brand_domains_cli(c: Checker) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        script = tmp / "compute_sov.py"
+        shutil.copy(TARGET, script)
+        resp = tmp / "responses.jsonl"
+        resp.write_text(json.dumps({
+            "query": "q1", "engine": "perplexity", "tool": "anyapi",
+            "response": {"answer": "See the regional site.",
+                         "citations": ["https://shop.example.com.tw/plans"]}}) + "\n",
+            encoding="utf-8")
+        out = tmp / "result.json"
+
+        p = run_cli(script, ["score", str(resp), "--brand-domain",
+                             "https://www.example.com/, example.com.tw,,www.example.com",
+                             "-o", str(out)], tmp)
+        c.eq("給多個品牌網域時 score 成功結束", p.returncode, 0)
+        if p.returncode == 0:
+            d = json.loads(out.read_text(encoding="utf-8"))
+            c.eq("每個品牌網域都正規化,略過空項目與重複", d.get("brand_domains"),
+                 ["example.com", "example.com.tw"])
+            c.eq("brand_domain 沿用第一個網域", d.get("brand_domain"), "example.com")
+            c.eq("引用第二個品牌網域的子網域也算品牌被引用",
+                 d["results"][0]["engines"]["perplexity"]["summary"]["citation_rate"], 1.0)
+        else:
+            print(p.stderr)
+
+        p = run_cli(script, ["score", str(resp), "--brand-domain", "example.com,https://",
+                             "-o", str(out)], tmp)
+        c.eq("有一個品牌網域讀不出來時以退出碼 2 結束", p.returncode, 2)
+        c.true("錯誤訊息指出讀不出來的那一項", "'https://'" in p.stderr)
+
+
+# 依 2026-12-09 實跑的 AnyAPI Perplexity 答案格式合成:本文用 ([網域][n]) 標來源,
+# 用到的來源寫在本文後面的參考行;citations 是搜尋結果,比答案用到的多。
+PPLX_REF_ANSWER = (
+    "Acme Ledger is popular with freelancers ([acme.io][1]). "
+    "Example Books has a free plan ([example.com][2]).\n\n"
+    "[1]: https://acme.io/pricing \"Acme Ledger pricing\"\n"
+    "[2]: https://www.example.com/plans \"Example Books plans\"\n")
+PPLX_REF_CITATIONS = ["https://acme.io/pricing", "https://www.example.com/plans",
+                      "https://news.site/review"]
+# 品牌頁面只在搜尋結果裡,答案本文沒有用到。
+PPLX_UNUSED_ANSWER = "Acme Ledger is popular ([acme.io][1]).\n\n[1]: https://acme.io/pricing \"Acme\"\n"
+
+
+def check_text_links(c: Checker, m) -> None:
+    """答案本文自己寫出的連結,和工具給的來源清單分開算。
+
+    AnyAPI 的 Perplexity 工具,citations 是搜尋結果,答案只用到其中幾個,
+    把用到的寫在本文後面。只看 citations,答案沒用到的品牌頁面也會算成引用。
+    """
+    s = m.score_answer(PPLX_REF_ANSWER, PPLX_REF_CITATIONS, "example.com", ["Example Books"])
+    c.eq("參考行列出的網域依出現順序記下,www 去掉", s["text_link_domains"],
+         ["acme.io", "example.com"])
+    c.true("本文連到品牌網域", s["brand_linked_in_text"])
+
+    s = m.score_answer(PPLX_UNUSED_ANSWER, PPLX_REF_CITATIONS, "example.com", [])
+    c.true("品牌頁面在搜尋結果裡,照樣算引用", s["brand_cited"])
+    c.false("本文沒連到品牌,不算本文連結", s["brand_linked_in_text"])
+
+    s = m.score_answer("See [Acme pricing](https://acme.io/pricing) or https://shop.example.com。"
+                       "Also https://acme.io/blog.", [], "example.com", [])
+    c.eq("行內連結和裸網址都算,緊接的標點不算進網域,同一網域只記一次",
+         s["text_link_domains"], ["acme.io", "shop.example.com"])
+    c.true("本文連到品牌的子網域也算", s["brand_linked_in_text"])
+
+    s = m.score_answer("Try https://myexample.com/ today.", [], "example.com", [])
+    c.false("前綴相似的網域不算本文連到品牌", s["brand_linked_in_text"])
+
+    records = [
+        {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+         "response": {"answer": PPLX_REF_ANSWER, "citations": PPLX_REF_CITATIONS}},
+        {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+         "response": {"answer": PPLX_UNUSED_ANSWER, "citations": PPLX_REF_CITATIONS}},
+        {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+         "response": {"answer": "I could not find a clear answer.",
+                      "citations": ["https://www.example.com/plans"]}},
+        {"query": "q1", "engine": "chatgpt", "tool": "cloro", "response": CLORO_LIKE},
+    ]
+    results = m.score_records(records, "example.com", ["Example Books"])
+    s = results[0]["engines"]["perplexity"]["summary"]
+    c.eq("引用率照舊看工具的來源清單,3/3", s["citation_rate"], 1.0)
+    c.eq("本文連結率 1/3,本文沒有連結的答案也算在分母", s["text_link_rate"], 0.333)
+    c.eq("本文連結的網域排名", s["text_link_share_of_voice"],
+         [["acme.io", 2], ["example.com", 1]])
+    s = results[0]["engines"]["chatgpt"]["summary"]
+    c.eq("答案本文都沒有連結時,本文連結率記成 None,不記成 0", s["text_link_rate"], None)
+    c.eq("答案本文都沒有連結時,本文連結排名是空的", s["text_link_share_of_voice"], [])
+
+
+def check_text_links_cli(c: Checker) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        script = tmp / "compute_sov.py"
+        shutil.copy(TARGET, script)
+        lines = [
+            {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+             "response": {"answer": PPLX_REF_ANSWER, "citations": PPLX_REF_CITATIONS}},
+            {"query": "q2", "engine": "perplexity", "tool": "anyapi",
+             "response": {"answer": PPLX_UNUSED_ANSWER, "citations": PPLX_REF_CITATIONS}},
+        ]
+        resp = tmp / "responses.jsonl"
+        resp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        out = tmp / "result.json"
+
+        p = run_cli(script, ["score", str(resp), "--brand-domain", "example.com",
+                             "--brand-names", "Example Books", "-o", str(out)], tmp)
+        c.eq("算本文連結時 score 成功結束", p.returncode, 0)
+        if p.returncode == 0:
+            d = json.loads(out.read_text(encoding="utf-8"))
+            c.eq("整體本文連結排名跨題目累計", d.get("overall_text_link_share_of_voice"),
+                 [["acme.io", 2], ["example.com", 1]])
+            c.eq("整體引用排名照舊看工具的來源清單", d.get("overall_share_of_voice"),
+                 [["acme.io", 2], ["example.com", 2], ["news.site", 2]])
+        else:
+            print(p.stderr)
+
+
 def main() -> int:
     m = load()
     c = Checker()
@@ -337,7 +526,12 @@ def main() -> int:
     check_scoring(c, m)
     check_mentions(c, m)
     check_not_found(c, m)
+    check_batch(c, m)
     check_cli(c)
+    check_brand_domain_matching(c, m)
+    check_brand_domains_cli(c)
+    check_text_links(c, m)
+    check_text_links_cli(c)
     n = check_recorded(c, m)
     if n:
         print(f"含 {n} 個真實錄製的工具輸出")
