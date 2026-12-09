@@ -379,7 +379,7 @@ Quotes the total before any paid tool runs and saves every answer word for word 
 公開頁的標題是 About this skill。
 
 ```markdown
-Ask ChatGPT the same question ten times and you get different answers. One screenshot of "ChatGPT recommended us" proves nothing. This skill measures AI visibility the way it has to be measured: as a probability, with the spread shown.
+Do ChatGPT and Perplexity cite your brand in one answer out of ten, or in nine? This skill asks each of your customer questions several times through Agensi tools and reports how often you're cited and mentioned, as k of n with the spread. There's no 0–100 score: a script does the counting, so every number can be checked.
 
 **How it works**
 
