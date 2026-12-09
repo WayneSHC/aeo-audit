@@ -100,6 +100,8 @@ This answer is a failure, although nothing is charged:
 
 Retry each failed use once, in a new batch that holds only the failed samples, with the same settings and route. If the retry works, its result is the sample; keep a count of retried calls for the report. If the retry fails too, record the failure and move on. Failures are reported, never hidden.
 
+The failed use wasn't charged, so its retry still fits within the cost the user approved: run it without asking again. Ask first only if the retry's quote costs more per call than the price they approved.
+
 #### Save each sample
 
 Each sample gets exactly one line in `responses.jsonl`. Append the lines as soon as a batch has its final results. Save only what scoring needs:
@@ -133,7 +135,7 @@ python3 scripts/compute_sov.py score responses.jsonl \
 
 If the brand has more than one site (step 1), give them all, comma-separated: `--brand-domain example.com,example.net`.
 
-The script prints one line per question and engine and the path of `sov.json`.
+The script prints one line per question and engine, with the counts behind the rates, such as `cited 2/3  mentioned 3/3  text links 1/3  usable 3/3`, and then the path of `sov.json`.
 
 If some samples come back as `could not find answer text in tool output (top-level keys: ...)`, the result saved for them is in a format the script doesn't recognise. For those records only, replace `response` with the short form from step 4, copied exactly, and run `score` again. Copy, never paraphrase, and tell the user you did this.
 
@@ -152,20 +154,24 @@ This step is your judgment, so label it as judgment in the report. For answers t
 
 ### 7. Report
 
-For each question:
+Start with one table, with a row for each question and engine, filled from that row's `summary` in `sov.json`:
 
-- the citation rate with its sample count (for example "2 of 3"),
-- for Perplexity, the in-text link rate (`text_link_rate`) with its sample count,
-- the mention rate,
-- what the AI actually said, as a short quote from the saved answer,
-- the top three cited domains.
+| Question | Engine | Cited | Linked in text | Mentioned | Top cited domains | What the answer said |
+|---|---|---|---|---|---|---|
+| Which accounting apps work well for small studios? | ChatGPT | 2 of 3 | – | 3 of 3 | example.net (3), example.com (2), example.org (2) | "Example is a popular choice for small studios…" |
+| | Perplexity | 1 of 3 | 0 of 3 | 2 of 3 | example.org (3), example.net (2), example.com (1) | "Acme and Example both offer…" |
+
+- **Cited**, **Linked in text** and **Mentioned** are `cited_samples`, `text_linked_samples` and `mentioned_samples`, each out of `usable_samples`. Write them as "2 of 3", not as 0.667 or a percentage.
+- **Linked in text** is for Perplexity. ChatGPT's `text_linked_samples` is `null`, so write "–".
+- **Top cited domains** are the first three entries of that row's `share_of_voice`, with their counts. For Perplexity these are its search results (see Judgment rules).
+- **What the answer said** is a short quote copied from one of that row's saved answers, preferably one that names the brand or a competitor.
+- Mark any row with fewer than 3 usable samples as low confidence.
 
 Then:
 
 - give the overall share of voice (`overall_share_of_voice`) and where the brand ranks, and the same for links in the answer text (`overall_text_link_share_of_voice`),
 - report failed samples whenever `failed_samples` is above zero, saying how many and why, and say how many calls had to be retried,
-- if any answers came back in another language, or answered for another country than the questions' market, say which and how many,
-- mark any row with fewer than 3 usable samples as low confidence.
+- if any answers came back in another language, or answered for another country than the questions' market, say which and how many.
 
 End with this sentence: "These results are a proxy measurement and a single-point-in-time snapshot. AI answers are not deterministic, so reading a trend needs repeated measurements."
 
@@ -195,12 +201,14 @@ End with this sentence: "These results are a proxy measurement and a single-poin
 | `measurement_type`, `measurement_caveat` | Always `proxy`, plus the caveat to keep in the report |
 | `brand_domains`, `brand_names` | What was matched. Domains are normalised, so `https://www.example.com/` becomes `example.com`. `brand_domain` repeats the first domain. |
 | `engines_used` | Engine and the tool it came from |
-| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice`, `text_link_rate`, `text_link_share_of_voice` |
+| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `cited_samples`, `mentioned_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice`, `text_linked_samples`, `text_link_rate`, `text_link_share_of_voice` |
 | `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `text_link_domains`, `brand_cited`, `brand_linked_in_text`, `brand_mentioned`, `citation_field`, or `error` |
 | `overall_share_of_voice` | Top 25 cited domains across all answers. Each answer counts a domain once. Each host is its own row, so the brand's subdomains and other sites appear separately. |
 | `overall_text_link_share_of_voice` | The same, counting only links written in the answer text. With these tools, only Perplexity's answers have them. |
 
-`text_link_domains` lists the domains of every link written in the answer text: the reference lines at its end, inline links and bare URLs. `text_link_rate` is the share of usable answers whose text links to a brand domain. It is `null` when none of a row's answers has a link in its text, because then there is nothing to count.
+`cited_samples`, `mentioned_samples` and `text_linked_samples` count the usable answers behind each rate, so the report can say "2 of 3" without working it out from the rate.
+
+`text_link_domains` lists the domains of every link written in the answer text: the reference lines at its end, inline links and bare URLs. `text_link_rate` is the share of usable answers whose text links to a brand domain. It and `text_linked_samples` are `null` when none of a row's answers has a link in its text, because then there is nothing to count.
 
 `citation_field` records which list the script took the citations from. Samples saved in the short form from step 4 show `citations`, because the list was picked when they were saved. For ChatGPT answers step 4 uses `citationPills`, which despite the name can list every source the answer shows, not only the ones marked in the text.
 
