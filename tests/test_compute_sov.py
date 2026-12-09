@@ -519,6 +519,82 @@ def check_text_links_cli(c: Checker) -> None:
             print(p.stderr)
 
 
+def check_counts(c: Checker, m) -> None:
+    """報告寫「3 次有 2 次」,次數由腳本給。
+
+    只給比率時,agent 會把 0.667 照抄進報告,或自己從比率反推次數,
+    這正是「每個數字都由腳本算」要避免的。分母一律是 usable_samples。
+    """
+    def sample(cited, mentioned, linked=False, text_links=()):
+        return {"brand_cited": cited, "brand_mentioned": mentioned,
+                "brand_linked_in_text": linked, "cited_domains": [],
+                "text_link_domains": list(text_links)}
+
+    s = m.summarize([sample(True, True), sample(True, False), sample(False, False),
+                     {"error": "found: false, reason: not_found"}])
+    c.eq("被引用的樣本數", s.get("cited_samples"), 2)
+    c.eq("被提及的樣本數", s.get("mentioned_samples"), 1)
+    c.eq("失敗樣本不算進次數的分母", s.get("usable_samples"), 3)
+    c.eq("沒有一筆答案本文帶連結時,本文連結次數和 text_link_rate 一樣是 None",
+         s.get("text_linked_samples"), None)
+
+    s = m.summarize([
+        sample(True, True, linked=True, text_links=["example.com"]),
+        sample(True, True, linked=False, text_links=["acme.io"]),
+        sample(False, True),  # 本文沒有連結的答案照樣算在分母
+    ])
+    c.eq("本文連到品牌的樣本數", s.get("text_linked_samples"), 1)
+    c.eq("本文連結次數和比率對得上", s.get("text_link_rate"), round(1 / 3, 3))
+
+
+def check_counts_cli(c: Checker) -> None:
+    """命令列每題每引擎印一行,寫成「cited 1/3」,不再只印比率。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        script = tmp / "compute_sov.py"
+        shutil.copy(TARGET, script)
+        cited = {"answer": "Example Books is a good pick.",
+                 "citations": ["https://www.example.com/pricing"]}
+        named = {"answer": "Example Books is fine.", "citations": ["https://acme.io/x"]}
+        neither = {"answer": "Try Acme Ledger.", "citations": ["https://acme.io/x"]}
+        lines = [
+            {"query": "q1", "engine": "chatgpt", "tool": "cloro", "response": cited},
+            {"query": "q1", "engine": "chatgpt", "tool": "cloro", "response": named},
+            {"query": "q1", "engine": "chatgpt", "tool": "cloro", "response": neither},
+            {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+             "response": {"answer": PPLX_REF_ANSWER, "citations": PPLX_REF_CITATIONS}},
+            {"query": "q1", "engine": "perplexity", "tool": "anyapi",
+             "error": "found: false, reason: not_found"},
+            {"query": "q2", "engine": "perplexity", "tool": "anyapi",
+             "error": "found: false, reason: not_found"},
+        ]
+        resp = tmp / "responses.jsonl"
+        resp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        out = tmp / "result.json"
+
+        p = run_cli(script, ["score", str(resp), "--brand-domain", "example.com",
+                             "--brand-names", "Example Books", "-o", str(out)], tmp)
+        c.eq("算次數時 score 成功結束", p.returncode, 0)
+        if p.returncode != 0:
+            print(p.stderr)
+            return
+        d = json.loads(out.read_text(encoding="utf-8"))
+        summary = d["results"][0]["engines"]["chatgpt"]["summary"]
+        c.eq("sov.json 記下被引用次數", summary.get("cited_samples"), 1)
+        c.eq("sov.json 記下被提及次數", summary.get("mentioned_samples"), 2)
+
+        rows = p.stderr.splitlines()
+        chat = next((r for r in rows if r.startswith("chatgpt")), "")
+        c.true("印出被引用的 k/n", "cited 1/3" in chat)
+        c.true("印出被提及的 k/n", "mentioned 2/3" in chat)
+        c.false("ChatGPT 的答案本文沒有連結,那行不印本文連結", "text links" in chat)
+        pplx = next((r for r in rows if r.startswith("perplexity") and r.endswith("q1")), "")
+        c.true("Perplexity 那行印出本文連結的 k/n", "text links 1/1" in pplx)
+        c.true("有失敗樣本時,分母是可用樣本數", "cited 1/1" in pplx and "usable 1/2" in pplx)
+        failed = next((r for r in rows if r.startswith("perplexity") and r.endswith("q2")), "")
+        c.true("全部失敗的那行次數印成 -", "cited -" in failed and "usable 0/1" in failed)
+
+
 def check_link_hosts(c: Checker, m) -> None:
     """網址的主機名照網址的規則讀,答案本文和來源清單用同一套。
 
@@ -624,6 +700,8 @@ def main() -> int:
     check_brand_domains_cli(c)
     check_text_links(c, m)
     check_text_links_cli(c)
+    check_counts(c, m)
+    check_counts_cli(c)
     check_link_hosts(c, m)
     n = check_recorded(c, m)
     if n:

@@ -265,19 +265,24 @@ def summarize(samples: list[dict]) -> dict:
         return {"usable_samples": 0, "errors": [s["error"] for s in samples][:3]}
     cited = [1 if s["brand_cited"] else 0 for s in ok]
     mentioned = [1 if s["brand_mentioned"] else 0 for s in ok]
+    # 只看答案本文自己寫出的連結。沒有一筆答案的本文帶連結時(cloro 的 ChatGPT 答案就是),
+    # 這一項量不到東西,次數和比率都記成 None,不記成 0。有的話,本文沒連結的答案照樣算在分母。
+    has_text_links = any(s.get("text_link_domains") for s in ok)
+    text_linked = sum(1 for s in ok if s.get("brand_linked_in_text"))
     return {
         "usable_samples": len(ok),
         "failed_samples": len(samples) - len(ok),
+        # 報告寫「3 次有 2 次」用的次數,分母是 usable_samples。不讓 agent 從比率反推。
+        "cited_samples": sum(cited),
+        "mentioned_samples": sum(mentioned),
         "citation_rate": round(sum(cited) / len(ok), 3),
         "mention_rate": round(sum(mentioned) / len(ok), 3),
         # 變異數是判斷「這次的變化是真的改善還是雜訊」的唯一依據。
         "citation_stdev": round(statistics.pstdev(cited), 3) if len(ok) > 1 else 0.0,
         "share_of_voice": rank_domains(
             Counter(d for s in ok for d in set(s["cited_domains"])), 15),
-        # 只看答案本文自己寫出的連結。沒有一筆答案的本文帶連結時(cloro 的 ChatGPT 答案就是),
-        # 這個比率量不到東西,記成 None,不記成 0。有的話,本文沒連結的答案照樣算在分母。
-        "text_link_rate": (round(sum(1 for s in ok if s.get("brand_linked_in_text")) / len(ok), 3)
-                           if any(s.get("text_link_domains") for s in ok) else None),
+        "text_linked_samples": text_linked if has_text_links else None,
+        "text_link_rate": round(text_linked / len(ok), 3) if has_text_links else None,
         "text_link_share_of_voice": rank_domains(
             Counter(d for s in ok for d in set(s.get("text_link_domains", []))), 15),
     }
@@ -530,6 +535,12 @@ def score_records(records: list[dict], brand_domain: str | list[str],
 # 命令列
 # --------------------------------------------------------------------------
 
+def _count_text(summary: dict, key: str) -> str:
+    """「2/3」:次數/可用樣本數。沒有這個次數時(全部失敗、本文沒有連結可量)印 -。"""
+    value = summary.get(key)
+    return "-" if value is None else f"{value}/{summary['usable_samples']}"
+
+
 def _parse_price(text: str) -> tuple[str, float]:
     name, sep, value = text.partition("=")
     try:
@@ -606,9 +617,12 @@ def main(argv: list[str] | None = None) -> int:
     for r in results:
         for engine, cell in r["engines"].items():
             s = cell["summary"]
-            print(f"{engine:11} cited {s.get('citation_rate', '-')}  mentioned "
-                  f"{s.get('mention_rate', '-')}  usable {s['usable_samples']}/"
-                  f"{len(cell['samples'])}  {r['query'][:50]}", file=sys.stderr)
+            links = ("" if s.get("text_linked_samples") is None
+                     else f"  text links {_count_text(s, 'text_linked_samples')}")
+            print(f"{engine:11} cited {_count_text(s, 'cited_samples')}  mentioned "
+                  f"{_count_text(s, 'mentioned_samples')}{links}  usable "
+                  f"{s['usable_samples']}/{len(cell['samples'])}  {r['query'][:50]}",
+                  file=sys.stderr)
     print(str(out.resolve()))
     return 0
 
