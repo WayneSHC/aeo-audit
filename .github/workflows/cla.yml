@@ -36,7 +36,9 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           path-to-document: https://github.com/WayneSHC/aeo-audit/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: bot*,dependabot[bot]
+          # WayneSHC 是 repo 擁有者,不必對自己簽 CLA。
+          # 這個 workflow 由 pull_request_target 觸發,跑的是 main 上的版本,改動合進 main 才生效。
+          allowlist: WayneSHC,bot*,dependabot[bot]
           custom-notsigned-prcomment: |
             感謝你的貢獻。這個專案採 open core 模式,合併 PR 前需要你同意 CLA。
 
