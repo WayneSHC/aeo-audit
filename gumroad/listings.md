@@ -15,6 +15,7 @@
 ## 帳號設定（第一次上架前）
 
 1. **收款**：Settings → Payments。Gumroad 對台灣是匯新台幣到台灣的銀行帳戶，不付美元。
+   - 沒設收款方式，商品可以存草稿，但不能發布。
    - 要準備有照片的政府證件和台灣居住證明。
    - 餘額滿 US$100 才撥款，可選每週、每月或每季。每筆銷售要在餘額裡放滿 7 天。
    - 台灣的銀行帳戶是週二撥款，匯款要 2–7 個工作天。
@@ -32,10 +33,12 @@
 
 2026-12-09 決定：照開源版打包，買家輸入 0 就能下載，也能自己決定付多少。頁面寫明 GitHub 上免費。
 
+2026-12-10：草稿建好了（商品頁、zip、Share 分頁都存了），等收款設定好再發布。
+
 | 欄位 | 內容 |
 |---|---|
 | 商品類型 | Digital product |
-| 價格 | `0+`（在最低價後面加 `+` 就是自由出價） |
+| 價格 | `0+`（在最低價後面加 `+` 就是自由出價）。商品幣別是美元，從台灣開預覽頁顯示的是 NT$0+ |
 | 網址 | `aeo-audit` |
 | Call to action | I want this! |
 | 檔案 | `dist/gumroad/aeo-audit-<版本>.zip`，放在 Content 分頁 |
@@ -51,6 +54,7 @@ aeo-audit：AI 爬蟲與 AI 引用率稽核外掛（Claude Code）
 ### Description
 
 照下面的分段貼上，小標題用編輯器的標題樣式；以「- 」開頭的幾行，貼上後選取起來套用項目清單格式。
+貼完檢查「已知限制」裡的 SKILL.md：編輯器會把它自動轉成指向 skill.md 的連結，要取消連結。
 
 ```
 大部分 AI 可見度工具會給你一個 73 分，卻不說怎麼算的。aeo-audit 反過來做：報告裡每個數字都能指回一段看得懂的程式碼，而且刻意不給總分。
@@ -120,13 +124,26 @@ Call to action 下面那一行。
 ### Content 分頁
 
 上傳 zip，下面貼 `gumroad/INSTALL.md` 的全文，買家在下載頁就看得到安裝步驟。
+編輯器不吃 Markdown：`##` 小標題要改用標題樣式，指令要放進程式碼區塊。
 
 ### Share 分頁
 
-| 欄位 | 建議值 |
+| 欄位 | 值 |
 |---|---|
-| 分類 | 選最接近軟體開發或 AI 工具的分類（後台的實際選項沒查過） |
+| 分類 | Software Development > Web Development |
+| Product type | Plugin/Extension |
+| Language | Python |
+| Framework | 不填，選項裡沒有適用的 |
+| Includes source code | 開 |
+| License | 還沒決定。選項只有 Personal、Commercial、Extended commercial，對不上 Apache-2.0 |
 | 標籤 | `aeo`、`geo`、`seo`、`ai-search`、`claude-code`、`chatgpt`、`perplexity`、`robots-txt` |
+
+2026-12-10 在後台查的：
+
+- 沒有 SEO 分類。名稱有 AI 的分類只有 Software Development > PHP Scripts > AI Tools，這個外掛是 Python，不適用。
+  另一個接近的是 Business & Money > Marketing & Sales > Analytics。
+- 選了分類才會出現 Product type 到 License 這幾欄，是 Discover 的篩選條件。
+- 標籤最多 10 個，每個 2–20 字元。
 
 ### 上架步驟
 
@@ -134,9 +151,11 @@ Call to action 下面那一行。
 2. Products → New product → Digital product，名稱貼上面那一行，價格填 `0+`。
 3. 貼 Description、Summary、Additional details，Call to action 選 I want this!，網址改成 `aeo-audit`。
 4. Content 分頁上傳 zip，貼安裝說明。
-5. Share 分頁選分類、加標籤。
-6. 用 test purchase 走一次結帳，下載 zip，照安裝說明裝一次。
+5. Share 分頁選分類、填分類下面的欄位、加標籤。
+6. 確認 Settings → Payments 設好了，沒設就不能發布。
 7. 按 Publish。
+8. 用 test purchase 走一次結帳，下載 zip，照安裝說明裝一次。
+   未發布時商品頁顯示「This product is not currently for sale」，買不了，所以排在發布之後。
 
 ### 維護
 
