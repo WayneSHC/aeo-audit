@@ -336,7 +336,7 @@ Audit https://mysite.com to see if AI bots are blocked.
 | 價格(建議) | US$9.99 一次性 |
 | 分類(建議) | Marketing / SEO |
 | 標籤 | ai-visibility, share-of-voice, aeo, geo, chatgpt, perplexity, brand-monitoring, llm-citations, seo, marketing |
-| 附加工具 | 必要:cloro「ChatGPT answer with web search」(US$0.0037/次)、AnyAPI「Perplexity Search」(US$0.0026/次)。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。 |
+| 附加工具 | 必要:cloro「ChatGPT answer with web search」、AnyAPI「Perplexity Search」。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。價格會變,listing 和 SKILL.md 都不寫價格(Agensi 文件 /docs/skills-that-use-tools 的送審清單)。 |
 | 需求 | Python 3.9+(只用標準函式庫);買家需要 Agensi credit 支付工具呼叫。 |
 
 付費 listing 上線前要接好收款方式(台灣走 Zoneless)。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
@@ -367,7 +367,7 @@ Ask ChatGPT the same question ten times and you get ten different answers. One s
 - **A fact-check of what the AI says about you** (prices, plans, terms), labelled correct, wrong, outdated or unverifiable, with the cited source behind each error.
 - **Every raw answer saved**, as evidence for every number.
 
-**Typical tool cost:** about US$0.38 for 20 questions × 2 engines × 3 samples at the prices when this was listed. It's billed to your Agensi credits, and the exact quote is shown before anything runs.
+**Tool uses:** a typical run makes 120 tool uses: 20 questions × 2 engines × 3 samples. Your agent shows the total price before anything runs, and the uses are billed to your Agensi credits.
 
 **Requirements:** Python 3.9+ (standard library only) and Agensi credits for the tool calls.
 

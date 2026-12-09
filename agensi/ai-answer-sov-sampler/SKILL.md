@@ -19,7 +19,7 @@ Skip any of these and the numbers can't be handed to anyone.
 
 - **Every number comes from `scripts/compute_sov.py`.** You collect answers and judge facts. The script does the counting. Don't compute, round or adjust rates yourself.
 - **Show the cost and get a clear yes before calling any paid tool.**
-- **Save every tool result exactly as returned.** Never edit, summarise or re-type an answer. The saved answers are the only evidence when someone questions a number.
+- **Save every answer exactly as returned.** For each sample, save the answer's full text and the URLs it cites, copied character for character (step 4 says which fields). Never edit, summarise or shorten them. The saved answers are the only evidence when someone questions a number.
 - **Don't change the questions to make the numbers look better.** Once the question set is approved it is the measuring stick, and changing it breaks every comparison.
 - **Answer in the user's language.** If they write in Chinese, use Traditional Chinese with Taiwan terminology unless they wrote in Simplified Chinese.
 
@@ -41,8 +41,8 @@ Skip any of these and the numbers can't be handed to anyone.
 
 ### 1. Gather the inputs
 
-- **Brand domain:** the site that should be cited, for example `example.com`.
-- **Brand names:** every spelling and language customers use, for example `Example, Example Inc, 範例`. Missing aliases undercount mentions.
+- **Brand domains:** the brand's site, for example `example.com`. Its subdomains, such as `shop.example.com`, count automatically. If the brand has other sites, such as a regional domain or a separate product site, list them too, or answers citing them won't count as citing the brand.
+- **Brand names:** every spelling and language customers use, for example `Example, Example Inc, 範例`. Missing aliases undercount mentions. Ask about product names as well, because an answer may name only the product. A name counts wherever it appears in the answer text, even inside another word, and case is ignored. So leave out short or common words, such as a product called "One", which would also match "someone". If you leave a name out, say so in the report, because answers that use only that name aren't counted as mentions.
 - **Main competitors** (optional, two to five). They make the share-of-voice table easier to read.
 - **Market and language.** Questions in different languages are reported separately, because one brand often performs very differently across languages.
 
@@ -51,6 +51,7 @@ Skip any of these and the numbers can't be handed to anyone.
 This step decides whether the report is worth anything.
 
 - Write 20 to 40 questions **the way a real person types them**, as a full sentence with context, not as keywords. For example, write "I'm a freelancer in Taiwan, which accounting software do you recommend? It needs to issue invoices", not "accounting software best 2026".
+- Name the market in the questions, as "in Taiwan" does above, unless the market is the US. The Perplexity tool has no location setting. In testing it answered as if the person asking were in Washington, D.C., so a question that doesn't say where can get an answer for the US, sometimes in English.
 - Mix the intents. A starting point is brand 15%, category 30%, comparison 25%, problem 20% and transactional 10%.
 
 | Type | Example | Value |
@@ -80,32 +81,48 @@ A first small run of about 5 questions, to check that the questions work, is a g
 
 ### 4. Collect the answers
 
-For each question, engine and sample, get a quote with `quote_tool` and run it with `run_tool`, using the question **exactly as approved**. Don't add instructions such as "cite your sources" or "list brands", because that changes what you are measuring. Use the same tool settings, such as country or language, for every call and note them for the report. Every sample must be its own call.
+Collect one question at a time. For each question and engine, quote all of that question's samples as one batch: call `quote_tool` with `requests`, repeating the same request once per sample, then run it with `run_tool`. The batch is priced and approved once, but each sample is still its own call with its own answer. Keep a batch to one question, so its answers stay short enough to read in full.
+
+Send the question **exactly as approved**. Don't add instructions such as "cite your sources" or "list brands", because that changes what you are measuring. Use the same settings, such as the ChatGPT tool's country, for every call and note them for the report, including that the Perplexity tool has no location setting.
+
+The batch result lists one entry per sample under `results`. Each entry holds the same `data` as a single call would.
 
 These answers are not failures, and none of them uses up a retry:
 
-- **The job is still running.** Call `check_job` with its `job_id` until it finishes. Save the finished result that `check_job` returns.
-- **The price changed since the quote.** Nothing was charged. Get a new quote for the same call and run it. If the Perplexity tool answers this way again, quote it once more with `route` set to one of the values the tool lists. Keep that route for the rest of the run, so every sample is collected the same way, and note it in the report. If a new quote costs more than the price the user approved, ask before running it.
-- **The quote says the tool is busy.** Nothing was charged. Wait a minute or two and quote again. Collect other calls, such as the other engine's, in the meantime.
-- **An Agensi call times out.** The connection timed out, not necessarily the tool. A job keeps running when `check_job` times out: check it again later. Running the same quote again with `run_tool` is safe, because it returns that run and never charges twice. If `quote_tool` times out, quote again.
+- **Some uses are still running.** A use whose `status` is `starting` or `running` hasn't finished. The ChatGPT tool sometimes still shows `starting` after the other uses are done. Call `check_job` with the batch id until every use has finished. A running use's note may say to check its own job id: that returns only that use, never the batch as a whole, so check the batch id again before saving.
+- **The price changed since the quote.** Nothing was charged. Quote the same batch again and run it. If the Perplexity tool answers this way again, quote it once more with `route` set to one of the values the tool lists, in every request. Keep that route for the rest of the run, so every sample is collected the same way, and note it in the report. If a new quote costs more than the price the user approved, ask before running it.
+- **The quote says the tool is busy.** Nothing was charged. Wait a minute or two and quote again. Collect other batches, such as the other engine's, in the meantime.
+- **An Agensi call times out.** The connection timed out, not necessarily the tool. The uses keep running when `check_job` times out: check again later. Running the same quote again with `run_tool` is safe, because it returns that run and never charges twice. If `quote_tool` times out, quote again.
 
 This answer is a failure, although nothing is charged:
 
-- **The tool found no answer.** The result has no answer text and says `"found": false`, for example with `"reason": "not_found"`. The Perplexity tool does this fairly often. Retry it like any failed call, with the same settings and route.
+- **The tool found no answer.** The use's result has no answer text and says `"found": false`, for example with `"reason": "not_found"`. The Perplexity tool does this fairly often.
 
-Each sample gets exactly one line in `responses.jsonl`. Append it as soon as the sample has its final result:
+Retry each failed use once, in a new batch that holds only the failed samples, with the same settings and route. If the retry works, its result is the sample; keep a count of retried calls for the report. If the retry fails too, record the failure and move on. Failures are reported, never hidden.
+
+#### Save each sample
+
+Each sample gets exactly one line in `responses.jsonl`. Append the lines as soon as a batch has its final results. Save only what scoring needs:
+
+| Engine | `answer` | `citations` |
+|---|---|---|
+| `chatgpt` (cloro) | `data.result.text` | the `url` of each item in `data.result.citationPills`. If that list is empty, use `data.result.sources` instead and note it for the report. |
+| `perplexity` (AnyAPI) | `data.data.answer` | the `url` of each item in `data.data.citations` |
 
 ```json
-{"query": "<the question>", "engine": "chatgpt", "tool": "cloro", "sample": 1, "response": <the tool result exactly as returned>}
+{"query": "<the question>", "engine": "chatgpt", "tool": "cloro", "sample": 1, "response": {"answer": "<the answer text>", "citations": ["<URL>", "<URL>"]}}
 ```
 
-If a call fails, retry it once. If the retry works, its result is the sample; keep a count of retried calls for the report. If the retry fails too, record the failure and move on. Failures are reported, never hidden:
+- Copy the answer text whole and character for character, including any reference lines at its end. Never summarise, shorten or translate it.
+- List each URL once, in the order it first appears, copied exactly. `citationPills` often repeats a URL. Keeping one copy changes no number, because each answer counts a domain once.
+- Save nothing else from the result. The ChatGPT tool also returns other fields, such as suggested follow-up questions (`followUpForm`), which can name the brand even when the answer doesn't. They aren't the answer, so they don't count as mentions.
+- If a result doesn't have these fields, the tool's format has changed. Save that use's whole entry from `results`, exactly as returned, as `response`. The script then tries to read it.
+
+A failed sample gets an `error` line instead. For a use that found no answer, the tool's reason will do, such as `found: false, reason: not_found`:
 
 ```json
 {"query": "<the question>", "engine": "perplexity", "tool": "anyapi", "sample": 2, "error": "<the error message>"}
 ```
-
-A result that says `"found": false` can also be saved as `response`, exactly as returned. The script reports it as `tool found no answer for this input` and counts it as a failed sample.
 
 ### 5. Score
 
@@ -114,9 +131,13 @@ python3 scripts/compute_sov.py score responses.jsonl \
   --brand-domain example.com --brand-names "Example,Example Inc" -o sov.json
 ```
 
+If the brand has more than one site (step 1), give them all, comma-separated: `--brand-domain example.com,example.net`.
+
 The script prints one line per question and engine and the path of `sov.json`.
 
-If some samples come back as `could not find answer text in tool output (top-level keys: ...)`, that tool's output format is one the script doesn't recognise. For those records only, replace `response` with `{"answer": "<the answer text, copied exactly>", "citations": ["<each cited URL, exactly as returned>"]}` and run `score` again. Copy, never paraphrase, and tell the user you did this.
+If some samples come back as `could not find answer text in tool output (top-level keys: ...)`, the result saved for them is in a format the script doesn't recognise. For those records only, replace `response` with the short form from step 4, copied exactly, and run `score` again. Copy, never paraphrase, and tell the user you did this.
+
+If a sample comes back as `tool output is a whole batch`, a whole batch result was saved as one sample. Give each entry of `results` its own line, as step 4 describes, and run `score` again.
 
 A sample reported as `tool found no answer for this input` is different. The tool returned no answer, so there is nothing to copy: leave it as a failed sample.
 
@@ -134,14 +155,16 @@ This step is your judgment, so label it as judgment in the report. For answers t
 For each question:
 
 - the citation rate with its sample count (for example "2 of 3"),
+- for Perplexity, the in-text link rate (`text_link_rate`) with its sample count,
 - the mention rate,
 - what the AI actually said, as a short quote from the saved answer,
 - the top three cited domains.
 
 Then:
 
-- give the overall share of voice (`overall_share_of_voice`) and where the brand ranks,
+- give the overall share of voice (`overall_share_of_voice`) and where the brand ranks, and the same for links in the answer text (`overall_text_link_share_of_voice`),
 - report failed samples whenever `failed_samples` is above zero, saying how many and why, and say how many calls had to be retried,
+- if any answers came back in another language, or answered for another country than the questions' market, say which and how many,
 - mark any row with fewer than 3 usable samples as low confidence.
 
 End with this sentence: "These results are a proxy measurement and a single-point-in-time snapshot. AI answers are not deterministic, so reading a trend needs repeated measurements."
@@ -149,6 +172,7 @@ End with this sentence: "These results are a proxy measurement and a single-poin
 ## Judgment rules
 
 - **Citation and mention are different.** `citation_rate` counts answers whose sources include the brand's domain or one of its subdomains. The tools' source lists can include pages the answer text never marks inline, so read a citation as "listed among the answer's sources", not "linked in the text". `mention_rate` counts answers whose own text names the brand, whether or not its site is among the sources. Source titles, link addresses and links whose text is only a domain don't count, because they are citation markers, not the answer naming the brand. High mentions with low citations is the most common and most fixable pattern: the AI knows the brand but sends the traffic elsewhere. It usually means the brand's facts live on third-party sites and its own pages don't offer answers worth citing.
+- **Perplexity's sources are search results.** The Perplexity tool's `citations` lists the pages its search returned, often about ten, and the answer usually uses only some of them, which it lists at the end of its text. So a Perplexity citation means the brand's page was among the search results, not that the answer used it. `text_link_rate` counts what the answer itself used: the share of answers whose own text links to the brand. Report it next to every Perplexity `citation_rate`, and use `text_link_share_of_voice` and `overall_text_link_share_of_voice` for the sites Perplexity's answers actually used. The ChatGPT tool's answers carry no links in their text, because their sources come separately as `citationPills`, so their `text_link_rate` is `null`: leave it out for ChatGPT.
 - **Share of voice is the most useful part.** It lists **every** cited domain, not just the brand's. Check three things:
   - Are the top domains competitors, or media, forums and comparison sites? The latter means no brand owns the category yet, which is an opportunity.
   - Where does the brand rank, and how big is the gap?
@@ -169,13 +193,16 @@ End with this sentence: "These results are a proxy measurement and a single-poin
 | Field | Meaning |
 |---|---|
 | `measurement_type`, `measurement_caveat` | Always `proxy`, plus the caveat to keep in the report |
-| `brand_domain`, `brand_names` | What was matched. The domain is normalised, so `https://www.example.com/` becomes `example.com`. |
+| `brand_domains`, `brand_names` | What was matched. Domains are normalised, so `https://www.example.com/` becomes `example.com`. `brand_domain` repeats the first domain. |
 | `engines_used` | Engine and the tool it came from |
-| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice` |
-| `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `brand_cited`, `brand_mentioned`, `citation_field`, or `error` |
-| `overall_share_of_voice` | Top 25 cited domains across all answers. Each answer counts a domain once. |
+| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice`, `text_link_rate`, `text_link_share_of_voice` |
+| `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `text_link_domains`, `brand_cited`, `brand_linked_in_text`, `brand_mentioned`, `citation_field`, or `error` |
+| `overall_share_of_voice` | Top 25 cited domains across all answers. Each answer counts a domain once. Each host is its own row, so the brand's subdomains and other sites appear separately. |
+| `overall_text_link_share_of_voice` | The same, counting only links written in the answer text. With these tools, only Perplexity's answers have them. |
 
-`citation_field` records which list the citations were taken from. For ChatGPT answers the script uses `citationPills` and falls back to `sources` when an answer has none. Despite the name, `citationPills` can list every source the answer shows, not only the ones marked in the text.
+`text_link_domains` lists the domains of every link written in the answer text: the reference lines at its end, inline links and bare URLs. `text_link_rate` is the share of usable answers whose text links to a brand domain. It is `null` when none of a row's answers has a link in its text, because then there is nothing to count.
+
+`citation_field` records which list the script took the citations from. Samples saved in the short form from step 4 show `citations`, because the list was picked when they were saved. For ChatGPT answers step 4 uses `citationPills`, which despite the name can list every source the answer shows, not only the ones marked in the text.
 
 ## Out of scope
 
