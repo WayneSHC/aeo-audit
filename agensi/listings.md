@@ -5,7 +5,7 @@
 套件一律用 `python3 agensi/build.py` 產生(輸出在 `dist/agensi/`)。不要手改 `dist/` 裡的檔案,
 那會繞過組裝時的檢查(外連、外部程式、環境變數、frontmatter、檔案大小)。
 
-Listing B 的價格、名稱、分類都是建議,最後由你決定。工具價格是 2026-12-05 查到的,上架前再確認一次。
+Listing B 的價格、名稱、分類都是建議,最後由你決定。工具價格會變,listing 不寫價格。
 
 ## 上架前必做(兩個 listing 共通)
 
@@ -14,14 +14,13 @@ Listing B 的價格、名稱、分類都是建議,最後由你決定。工具價
 2. **沒有站外連結(條款 6.3a)**:套件已由 build.py 擋住;listing 的描述欄位同樣不能放 GitHub、個人網站、免費版連結。
 3. **用自己的帳號實際跑一次**:在 Claude Code 之類的 agent 裡裝上套件,照 SKILL.md 走完整流程一遍。
 
-## Listing B 上架前要補的實測(重要)
+## Listing B 的實測(已完成)
 
-compute_sov.py 對兩個工具輸出格式的解析,是**依工具說明推測**的,還沒有用真實輸出驗證過。上架前:
-
-1. 用自己的 Agensi 帳號,兩個工具各呼叫一次,把原始輸出各存成一個 JSON 檔,
-   放進 `tests/fixtures/agensi/`(例如 `cloro-chatgpt.json`、`anyapi-perplexity.json`)。
-2. 跑 `python3 tests/test_compute_sov.py`。有錄製檔時它會自動驗證:解析不報錯、抽得出答案、引用都是網址。
-3. 若解析失敗,調整 `compute_sov.py` 的 `ANSWER_KEYS`、`CITATION_KEYS`、`WRAPPER_KEYS`,重新組裝。
+1. 2026-12-08 兩個工具各錄了一次真實輸出,放在 `tests/fixtures/agensi/`(`cloro-chatgpt.json`、`anyapi-perplexity.json`)。
+   跑 `python3 tests/test_compute_sov.py` 時,有錄製檔就自動驗證:解析不報錯、抽得出答案、引用都是網址。
+2. 2026-12-08 小規模試跑、2026-12-09 完整試跑(20 題 × 2 個引擎 × 3 次),都照 SKILL.md 走完。找到的問題已經修進
+   SKILL.md 和 compute_sov.py。
+3. 工具的輸出格式之後變了、解析不過時,調整 `compute_sov.py` 的 `ANSWER_KEYS`、`CITATION_KEYS`、`WRAPPER_KEYS`,重新組裝。
 4. 錄製檔裡是你問的問題與 AI 的回答;要不要進版控由你決定。
 
 ---
@@ -327,54 +326,179 @@ Audit https://mysite.com to see if AI bots are blocked.
 
 ---
 
-## Listing B:AI Answer Share-of-Voice Sampler(建議 US$9.99)
+## Listing B:AI Answer Share-of-Voice Sampler(建議 US$9.99,未上架)
+
+還沒上架。這一節是送審用的逐欄文案,欄位照 Listing A 排;英文區塊直接貼,中文是說明。
+套件用 `python3 agensi/build.py` 產生 `dist/agensi/ai-answer-sov-sampler.zip`。改了 SKILL.md 或腳本,要重新組裝,再回頭對一次這裡的說法。
+上架後在後台改了文案,這裡要跟著改。
+
+付費 listing 上線前要接好收款方式(台灣走 Zoneless)。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
 
 | 欄位 | 內容 |
 |---|---|
 | 名稱 | AI Answer Share-of-Voice Sampler |
 | skill name | `ai-answer-sov-sampler` |
 | 價格(建議) | US$9.99 一次性 |
-| 分類(建議) | Marketing / SEO |
-| 標籤 | ai-visibility, share-of-voice, aeo, geo, chatgpt, perplexity, brand-monitoring, llm-citations, seo, marketing |
-| 附加工具 | 必要:cloro「ChatGPT answer with web search」、AnyAPI「Perplexity Search」。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。價格會變,listing 和 SKILL.md 都不寫價格(Agensi 文件 /docs/skills-that-use-tools 的送審清單)。 |
-| 需求 | Python 3.9+(只用標準函式庫);買家需要 Agensi credit 支付工具呼叫。 |
-
-付費 listing 上線前要接好收款方式(台灣走 Zoneless)。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
+| 分類 | Marketing & SEO |
+| 相容性 | Universal(不限定 agent),另附 Compatibility Note:要能呼叫 Agensi 工具、能跑 Python |
+| 附加工具 | 必要:cloro「ChatGPT answer with web search」、AnyAPI「Perplexity Search」。存檔時表單會問要不要加工具,這兩個都要加,不能按「Continue without tools」。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。工具價格會變,listing 和 SKILL.md 都不寫價格(Agensi 文件 /docs/skills-that-use-tools 的送審清單)。工具在 live skill 裡實際跑過才有 +10% 排名加權。 |
+| 需求 | Python 3.9+(只用標準函式庫)、能呼叫 Agensi 工具的 agent;工具呼叫從買家的 Agensi 餘額扣。不需要 API key。 |
+| 沒填 | logo、截圖、影片、文件網址、支援方式。 |
 
 ### Summary
 
 ```
-How often do ChatGPT and Perplexity cite your brand, and who do they cite instead? Repeated sampling, spread shown, no API keys needed.
+How often do ChatGPT and Perplexity cite your brand, and who do they cite instead? Repeated samples, spread shown, no API keys.
 ```
+
+### What it does
+
+一行一格,共 6 格。
+
+```
+Asks each of your 20–40 customer questions several times on ChatGPT and Perplexity through Agensi tools
+Measures citation rate and mention rate separately for each question and engine, as k of n with the spread
+Ranks every domain the answers cite, so you see which competitors, media and forums AI points people to
+Separates the pages Perplexity's search found from the pages its answer actually links to
+Fact-checks what answers say about your prices and plans: correct, wrong, outdated or unverifiable
+Quotes the total before any paid tool runs and saves every answer word for word as evidence
+```
+
+### Who it's for
+
+| Who they are | What they get | A request they could try |
+|---|---|---|
+| SEO and AEO consultants | AI visibility numbers a client can check, with the sample count behind every rate | Measure how often ChatGPT and Perplexity cite my client against their three main competitors |
+| Marketing managers asked whether ChatGPT recommends them | A probability with its spread instead of one screenshot | How often does Perplexity mention us when people ask for project management software? |
+| Brand and PR teams | Which sites AI answers cite instead of yours, and what they say about you | Which sites do AI answers cite when people compare us with our biggest competitor? |
+| Product marketers | Wrong or outdated prices and plans in AI answers, traced to the page they came from | Check whether ChatGPT gets our pricing right |
 
 ### Description
 
+公開頁的標題是 About this skill。
+
 ```markdown
-Ask ChatGPT the same question ten times and you get ten different answers. One screenshot of "ChatGPT recommended us" proves nothing. This skill measures AI visibility the way it has to be measured: as a probability, with the spread shown.
+Ask ChatGPT the same question ten times and you get different answers. One screenshot of "ChatGPT recommended us" proves nothing. This skill measures AI visibility the way it has to be measured: as a probability, with the spread shown.
 
 **How it works**
 
-1. Your agent helps you design a fixed set of 20–40 realistic questions: category, comparison, problem, brand and pricing questions.
-2. It quotes the cost and waits for your OK.
+1. Your agent helps you write a fixed set of 20–40 questions the way customers ask them: category, comparison, problem, brand and pricing questions.
+2. It gets the current tool prices, shows the total and waits for your OK.
 3. It asks each question several times through Agensi tools (ChatGPT with web search, and Perplexity Search), so you don't need OpenAI or Perplexity API keys.
-4. An included, dependency-free Python script scores every saved answer.
+4. An included Python script with no dependencies scores every saved answer. Your agent collects answers and judges facts; the script does all the counting.
 
 **What you get**
 
-- **Citation rate and mention rate per question and engine, kept apart.** "Mentioned but not cited" is the most common pattern and the most fixable one.
+- **Citation rate and mention rate per question and engine, kept apart.** Cited means your site is among the answer's sources; mentioned means the answer's own text names you. "Mentioned but not cited" is a common pattern, and a fixable one.
 - **Spread (standard deviation)**, so you can tell a real change from noise.
-- **Share of voice:** every domain the answers cite, ranked, whether competitors, media or forums.
-- **A fact-check of what the AI says about you** (prices, plans, terms), labelled correct, wrong, outdated or unverifiable, with the cited source behind each error.
-- **Every raw answer saved**, as evidence for every number.
+- **Share of voice:** every domain the answers cite, ranked, whether competitors, media, forums or comparison sites.
+- **Perplexity's search results kept apart from what its answer used.** The Perplexity tool returns about ten search results per answer, and the answer links to only some of them. Both are reported, so a page that was only found isn't counted as used.
+- **A fact-check of what the answers say about you** (prices, plans, terms), labelled correct, wrong, outdated or unverifiable, with the cited source behind each error.
+- **Every answer saved word for word**, as evidence for every number. Failed samples are reported, never hidden.
 
-**Tool uses:** a typical run makes 120 tool uses: 20 questions × 2 engines × 3 samples. Your agent shows the total price before anything runs, and the uses are billed to your Agensi credits.
+**Tool uses:** each sample is one tool use. A typical run is 120: 20 questions × 2 engines × 3 samples. Your agent shows the total price before anything runs, and the uses are billed to your Agensi balance.
 
-**Requirements:** Python 3.9+ (standard library only) and Agensi credits for the tool calls.
+**Requirements:** Python 3.9+ (standard library only), an agent that can call Agensi tools, and an Agensi balance for the tool uses. No API keys.
 
 **Network access:** the included script makes no network requests and reads no environment variables. Answers are fetched through Agensi tools.
 
-**Honest limits:** this is a proxy measurement, because tool answers are not identical to what a signed-in user sees in the apps. Each run is a snapshot, so trends need repeated runs.
+**Limitations:** this is a proxy measurement. Answers collected through tools are not what a signed-in person sees in the ChatGPT or Perplexity apps. Each run is a snapshot, so trends need repeated runs.
 ```
+
+### Known limitations
+
+```
+A proxy measurement: answers come through Agensi tools, not from the ChatGPT or Perplexity apps a signed-in person uses. Each run is a snapshot, so trends need repeated runs. The Perplexity tool has no location setting and in testing answered as if the person asking were in the US, so questions should name the market. The ChatGPT tool can't run from a few places, including China, Hong Kong and Macau; the skill then asks which country to use instead. Tool uses are billed to your Agensi balance. It doesn't check whether AI crawlers can reach your site, and it doesn't schedule or monitor runs.
+```
+
+### Technical details
+
+```
+One standalone Python script, scripts/compute_sov.py, standard library only. Your agent collects answers with Agensi tool calls and saves one JSON line per sample: the answer text and the URLs it cites. The script reads that file and writes one JSON file.
+
+Estimate: python3 scripts/compute_sov.py estimate --queries 20 --samples 3 --price chatgpt=<quoted> --price perplexity=<quoted>
+Score: python3 scripts/compute_sov.py score responses.jsonl --brand-domain example.com --brand-names "Example,Example Inc" -o sov.json
+
+For each question and engine: usable and failed samples, citation rate, mention rate, standard deviation, share of voice and, for Perplexity, the share of answers whose own text links to the brand. Failed samples are counted separately and left out of every rate.
+
+Tool uses: one per sample, quoted before anything runs. Answers are collected one question at a time, one batch per engine.
+
+No API keys, no environment variables, no telemetry. The script makes no network requests. Needs an agent that can call Agensi tools and run Python 3.9+.
+```
+
+### Compatibility Note
+
+公開頁不顯示(Listing A 是這樣)。
+
+```
+Needs an agent that can call Agensi tools through the Agensi connector, such as Claude Code, and run Python 3.9+.
+```
+
+### Demo
+
+還沒定。後台「See it in action (demo)」那一區的 The request 和 The result 兩格一定要換掉:上傳 ZIP 後,表單會自己編一段示範請求和結果,不換就會留在公開頁上。
+存檔時的連結檢查也管這兩格,網址和網域只能用 example.com 這類範例網域(見 Listing A 的 Demo)。
+
+### Tags
+
+順序照重要性排:Listing A 存了 14 個標籤,公開頁只顯示前 8 個,而且平台加的類別標籤排在最前面。
+
+```
+share-of-voice, ai-visibility, chatgpt, perplexity, aeo, geo, brand-monitoring, llm-citations, seo
+```
+
+### Requires 與權限
+
+| 欄位 | 上架值 |
+|---|---|
+| Requires | `Python 3.9+`、`Agensi balance for tool uses` |
+| Optional | 不填 |
+| Tools | Terminal / Shell、Read Files、Write Files。Network Access 不勾:腳本不連網,工具呼叫走 Agensi 連線。表單若有和外部工具、MCP 相關的勾選項,照實勾。 |
+| File Scopes | `*.txt`、`*.jsonl`、`*.json` |
+
+Note for buyers:
+
+```
+Every sample is one paid tool use. Your agent shows the total and waits for your OK before calling any tool.
+```
+
+Permissions notes:
+
+```
+The script makes no network requests and reads no environment variables. Answers come from Agensi tool calls billed to your Agensi balance. It writes only queries.txt, responses.jsonl and sov.json.
+```
+
+### FAQ
+
+**Do I need OpenAI or Perplexity API keys?**
+No. Answers are collected through Agensi tools and billed to your Agensi balance. Your agent shows the price before anything runs.
+
+**Is this what my customers see in ChatGPT?**
+No. It's a proxy measurement: the apps use different system prompts, retrieval, personalisation and location. Use it to compare questions, competitors and runs, not as a picture of what one person sees.
+
+**Why ask each question more than once?**
+AI answers change from one ask to the next. "Cited in 2 of 3 answers", with its spread, tells you how likely you are to appear. One answer doesn't.
+
+**What's the difference between cited and mentioned?**
+Cited means your site is among the answer's sources. Mentioned means the answer's own text names your brand. Mentioned but not cited usually means the AI knows you but sends readers to other sites.
+
+**How many tool uses does a run take?**
+One per sample: questions × engines × samples. A typical run is 20 × 2 × 3 = 120. A first run of about 5 questions is a cheap way to check that the questions work.
+
+### Use cases
+
+後台「Tags, Categories, Usecases」那一區(預設收起),一行一格,共 4 格。公開頁不顯示。
+
+```
+Measure how often ChatGPT and Perplexity cite or mention a brand for the questions its customers ask
+See which competitors, media and forums AI answers cite instead of a brand
+Catch wrong or outdated prices and plans in AI answers, with the page they came from
+Compare AI visibility between runs, with sample counts and spread to separate change from noise
+```
+
+### 不是我們寫的欄位
+
+上架後平台會自己產生 best_for 和 usage_example(Listing A 的 usage_example 拿真實網域當例子,編輯頁改不了)。上架後從公開頁內嵌的 listing 資料同步回來。
 
 ---
 

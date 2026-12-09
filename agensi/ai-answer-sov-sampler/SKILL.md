@@ -44,7 +44,7 @@ Skip any of these and the numbers can't be handed to anyone.
 - **Brand domains:** the brand's site, for example `example.com`. Its subdomains, such as `shop.example.com`, count automatically. If the brand has other sites, such as a regional domain or a separate product site, list them too, or answers citing them won't count as citing the brand.
 - **Brand names:** every spelling and language customers use, for example `Example, Example Inc, 範例`. Missing aliases undercount mentions. Ask about product names as well, because an answer may name only the product. A name counts wherever it appears in the answer text, even inside another word, and case is ignored. So leave out short or common words, such as a product called "One", which would also match "someone". If you leave a name out, say so in the report, because answers that use only that name aren't counted as mentions.
 - **Main competitors** (optional, two to five). They make the share-of-voice table easier to read.
-- **Market and language.** Questions in different languages are reported separately, because one brand often performs very differently across languages.
+- **Market and language.** Questions in different languages are reported separately, because one brand often performs very differently across languages. The ChatGPT tool also needs the market's country, and it refuses a few countries, which its parameters list. If it refuses the market's country, tell the user before quoting and run from a country they choose, then say in the report which country the ChatGPT answers came from.
 
 ### 2. Design the question set
 
