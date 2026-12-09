@@ -25,6 +25,7 @@ import math
 import re
 import statistics
 import sys
+import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,15 +58,21 @@ def now_iso() -> str:
 # --------------------------------------------------------------------------
 
 def domain_of(url: str) -> str:
-    """網址的主機名:小寫,去掉 www.、帳號(@ 前面那段)和連接埠。
+    """網址的主機名:小寫,去掉 www.、結尾的點、帳號(@ 前面那段)和連接埠。
 
-    要用 hostname,不能用 netloc 自己切:https://example.com@example.net/ 連到的是
-    example.net,照 netloc 切會把 @ 前面的品牌網域當成主機。
+    照瀏覽器讀網址的規則切,讀成的主機要和點下去連到的主機一樣:
+    - 要用 hostname,不能用 netloc 自己切:https://example.com@example.net/ 連到的是
+      example.net,照 netloc 切會把 @ 前面的品牌網域當成主機。
+    - http(s) 網址裡的反斜線,瀏覽器當成斜線:https://example.net\\@example.com/ 連到的是
+      example.net,urlparse 照字面讀卻是 example.com。
+    - 結尾的點(example.com.)是同一個主機。
     """
     try:
-        host = urlparse(url).hostname or ""
+        host = urlparse(url.replace("\\", "/")).hostname or ""
     except ValueError:
         return ""
+    if host.endswith("."):
+        host = host[:-1]
     if host.startswith("www."):
         host = host[4:]
     return host
@@ -164,13 +171,20 @@ def strip_citation_markup(text: str) -> str:
 
 
 # 答案文字裡的網址整段取到空白、引號、角括號、右括號或非 ASCII 字元為止(中文標點常緊接
-# 在網址後面),主機名交給 domain_of,和來源清單同一套讀法。整段一起取,夾在網址裡的另一個
-# 網址(網頁封存、轉址)就留在那段裡,不會另算一個連結。https 前面不能黏著英數字。
+# 在網址後面),再去掉結尾的英文標點和 Markdown 符號,主機名交給 domain_of,和來源清單同一套
+# 讀法。整段一起取,夾在網址裡的另一個網址(網頁封存、轉址)就留在那段裡,不會另算一個連結。
+# https 前面不能黏著英數字。
 # 只有 scheme 不分大小寫:整個 pattern 加 re.IGNORECASE 的話,排除非 ASCII 的字元類別會因為
 # İ、ı、Kelvin 符號、長 s 這些大小寫對應,連 i、k、s 都排除掉,主機名就被截斷。
 _TEXT_URL = re.compile(r"(?<![A-Za-z0-9_-])(?i:https?)://[^\s<>\"'`)\u0080-\U0010ffff]+")
-# 網址後面緊接的英文標點(句點、逗號)會留在主機名裡,只取開頭合法的那段。
-_HOST_PREFIX = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
+_URL_TRAILING = ".,;:!?*_~]}|"
+# 主機名要整段合法才算,不能只取開頭合法的那段:主機名寫成 example.com,example.net 的網址,
+# 只取開頭會算成連到品牌,瀏覽器讀到的主機卻不是品牌網域。
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+# 主機名一路到網址結尾時,瀏覽器會繼續往後讀,讀到下一個空白、<、斜線、? 或 # 為止。
+_AUTHORITY_REST = re.compile(r"[^\s</\\?#]*")
+# 那段裡的句點(全形句點、中文句號瀏覽器也當成句點)後面接英數字,就是另一段網域名稱。
+_NEXT_LABEL = re.compile(r"[.。．｡][A-Za-z0-9]")
 
 
 def text_link_domains(text: str) -> list[str]:
@@ -180,12 +194,25 @@ def text_link_domains(text: str) -> list[str]:
     左右),答案只用到其中幾個,用到的寫在本文後面的參考行。只看 citations,答案沒用到的頁面
     也會算成引用(那次 60 筆答案,品牌在 citations 裡 30 筆,本文連到品牌 14 筆)。
     cloro 的 ChatGPT 答案本文不帶網址,來源另外放在 citationPills,這裡會是空的。
+
+    主機名後面沒有斜線、? 或 # 時,網址在哪裡結束要看後面接什麼。瀏覽器可能讀成別的主機時,
+    整個網址不算,不猜:後面那段有 @(前面那段變成帳號)、有句點接著另一段網域名稱、或主機名
+    直接黏著文字(可能是國際化網域名稱的一部分)。中文標點、引號、所有格照算。那次實跑的
+    232 個網址,主機名後面都有路徑,不受這條影響。
     """
     domains: list[str] = []
-    for url in _TEXT_URL.findall(text):
-        m = _HOST_PREFIX.match(domain_of(url))
-        host = m.group(0) if m else ""
-        if host and host not in OPAQUE_DOMAINS and host not in domains:
+    for m in _TEXT_URL.finditer(text):
+        url = m.group(0).rstrip(_URL_TRAILING)
+        host = domain_of(url)
+        if not host or not _HOST.fullmatch(host) or host in OPAQUE_DOMAINS:
+            continue
+        if not re.search(r"[/\\?#]", url.split("://", 1)[1]):
+            rest = m.group(0)[len(url):] + _AUTHORITY_REST.match(text, m.end()).group(0)
+            glued = (url == m.group(0) and rest != ""
+                     and unicodedata.category(rest[0])[0] in "LMN")
+            if "@" in rest or _NEXT_LABEL.search(rest) or glued:
+                continue
+        if host not in domains:
             domains.append(host)
     return domains
 

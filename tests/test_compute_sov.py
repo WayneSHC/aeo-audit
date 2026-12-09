@@ -462,7 +462,7 @@ def check_text_links(c: Checker, m) -> None:
     c.false("本文沒連到品牌,不算本文連結", s["brand_linked_in_text"])
 
     s = m.score_answer("See [Acme pricing](https://acme.io/pricing) or https://shop.example.com。"
-                       "Also https://acme.io/blog.", [], "example.com", [])
+                       "另見 https://acme.io/blog.", [], "example.com", [])
     c.eq("行內連結和裸網址都算,緊接的標點不算進網域,同一網域只記一次",
          s["text_link_domains"], ["acme.io", "shop.example.com"])
     c.true("本文連到品牌的子網域也算", s["brand_linked_in_text"])
@@ -552,11 +552,63 @@ def check_link_hosts(c: Checker, m) -> None:
          ["example.com", "acme.io"])
     c.true("本文連結:句尾的品牌網址照算", s["brand_linked_in_text"])
 
+    # 主機名整段都要合法。只取開頭合法的那段的話,主機名不合法的網址會被算成連到品牌。
+    for bad in ("https://example.com,other.example.net/",
+                "https://example.com%2e.other.example.net/",
+                "https://example.com*.other.example.net/"):
+        s = m.score_answer(f"See {bad} now.", [], "example.com", [])
+        c.eq(f"本文連結:主機名不合法時整個網址不算({bad})", s["text_link_domains"], [])
+
+    s = m.score_answer("Visit **https://www.example.com**. Or [https://acme.io] or "
+                       "https://news.site./plans\n|https://shop.example.com|", [],
+                       "example.com", [])
+    c.eq("本文連結:Markdown 粗體、方括號、表格直線、主機名結尾的點都不影響主機名",
+         s["text_link_domains"], ["example.com", "acme.io", "news.site", "shop.example.com"])
+
+    # 反斜線:http(s) 網址裡瀏覽器把它當成斜線,主機到反斜線前面就結束了。
+    s = m.score_answer("See https://other.example.net\\@example.com/plans now.",
+                       ["https://other.example.net\\@example.com/"], "example.com", [])
+    c.eq("本文連結:主機到反斜線前面為止", s["text_link_domains"], ["other.example.net"])
+    c.eq("來源清單:主機到反斜線前面為止", s["cited_domains"], ["other.example.net"])
+    c.false("反斜線後面寫品牌網域,不算本文連到品牌", s["brand_linked_in_text"])
+    c.false("反斜線後面寫品牌網域,不算品牌被引用", s["brand_cited"])
+
+    # 網址讀到引號、全形標點、中文字就斷開,瀏覽器卻會一路讀到下一個空白、斜線、? 或 #。
+    # 後面那段有 @,或有句點接著另一段網域名稱,連結其實連到別的主機,整個網址不算。
+    for text in ('See https://example.com"@other.example.net/ now.',
+                 "見https://example.com：x@other.example.net/",
+                 "見 https://example.com。other.example.net/",
+                 "見 https://example.com．other.example.net/",
+                 "See https://example.com's.other.example.net/ now.",
+                 "見 https://example.comé.other.example.net/",
+                 'See https://example.com"@2130706433/ now.'):  # 沒有句點的主機(127.0.0.1)
+        s = m.score_answer(text, [], "example.com", [])
+        c.eq(f"本文連結:瀏覽器會讀成別的主機時不算({text})", s["text_link_domains"], [])
+
+    # 主機名直接黏著文字時,那些字可能是國際化網域名稱的一部分,分不出主機在哪裡結束,不算。
+    # 主機名後面有路徑時,主機在斜線就結束了,後面黏著什麼都照算。
+    s = m.score_answer("請見https://www.example.com了解詳情,或https://acme.io/docs了解詳情",
+                       [], "example.com", [])
+    c.eq("本文連結:主機名後面直接黏著文字時不算,有路徑時照算", s["text_link_domains"],
+         ["acme.io"])
+
+    # 中文標點、英文所有格接在主機名後面是常見寫法,不能因為上面的規則被漏算。
+    s = m.score_answer("官網 https://www.example.com。另見（https://acme.io）、"
+                       "「https://news.site」，或 https://shop.example.com，歡迎。\n"
+                       "See https://blog.example.org's posts.", [], "example.com", [])
+    c.eq("本文連結:主機名後面接中文標點、所有格照算", s["text_link_domains"],
+         ["example.com", "acme.io", "news.site", "shop.example.com", "blog.example.org"])
+
     s = m.score_answer("x", ["https://example.com@other.example.net/",
                              "https://name@news.site:8443/a"], "example.com", [])
     c.eq("來源清單:帳號和連接埠都去掉,只留主機", s["cited_domains"],
          ["other.example.net", "news.site"])
     c.false("來源清單:@ 前面寫品牌網域,不算品牌被引用", s["brand_cited"])
+
+    s = m.score_answer("x", ["https://www.example.com./plans"], "example.com", [])
+    c.eq("來源清單:主機名結尾的點去掉(example.com. 和 example.com 是同一個主機)",
+         s["cited_domains"], ["example.com"])
+    c.true("來源清單:主機名結尾有點也算品牌被引用", s["brand_cited"])
 
 
 def main() -> int:
