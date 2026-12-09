@@ -151,6 +151,11 @@ fields; the only hard requirement is that the agent can run shell commands. That
 has only been tested on Claude Code** — skill loading differs across platforms, so treat
 anything else as unverified.
 
+**Agensi.** A lighter edition of the technical audit is free on the Agensi skill marketplace:
+[AI Crawler Block Finder](https://agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality).
+It checks AI crawler access and JSON-LD, but doesn't compare JavaScript-rendered and static
+pages or measure Core Web Vitals. For both full skills, install from this repo as shown above.
+
 ## What's in the box
 
 | Skill | Purpose | API key |

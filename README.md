@@ -130,6 +130,11 @@ claude plugin details aeo-audit
 唯一的硬需求是該 agent 能執行 shell 指令。但除了 Claude Code 之外我沒有實測過,
 各平台的 skill 載入機制不同,請當成未驗證。
 
+**Agensi**:技術稽核有一個精簡版放在 Agensi 技能市集,免費:
+[AI Crawler Block Finder](https://agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality)。
+它檢查 AI 爬蟲可達性和 JSON-LD,不比對 JavaScript 渲染前後的頁面,也不量 Core Web Vitals。
+完整的兩個 skill 請照上面的步驟從這個 repo 安裝。
+
 ## 內含的 skill
 
 | Skill | 用途 | 需要 API key |
