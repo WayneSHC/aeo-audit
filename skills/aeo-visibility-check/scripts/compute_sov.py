@@ -57,13 +57,18 @@ def now_iso() -> str:
 # --------------------------------------------------------------------------
 
 def domain_of(url: str) -> str:
+    """網址的主機名:小寫,去掉 www.、帳號(@ 前面那段)和連接埠。
+
+    要用 hostname,不能用 netloc 自己切:https://example.com@example.net/ 連到的是
+    example.net,照 netloc 切會把 @ 前面的品牌網域當成主機。
+    """
     try:
-        host = urlparse(url).netloc.lower()
+        host = urlparse(url).hostname or ""
     except ValueError:
         return ""
     if host.startswith("www."):
         host = host[4:]
-    return host.split(":")[0]
+    return host
 
 
 def domain_matches(cited: str, brand: str) -> bool:
@@ -158,9 +163,14 @@ def strip_citation_markup(text: str) -> str:
     return _BARE_URL.sub("", text)
 
 
-# 答案文字裡寫出的網址只取主機名。主機名只收英數、連字號和點,遇到別的字元就停,
-# 緊接在網址後面的中文句號、括號、引號才不會被當成網域的一部分。
-_TEXT_URL_HOST = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE)
+# 答案文字裡的網址整段取到空白、引號、角括號、右括號或非 ASCII 字元為止(中文標點常緊接
+# 在網址後面),主機名交給 domain_of,和來源清單同一套讀法。整段一起取,夾在網址裡的另一個
+# 網址(網頁封存、轉址)就留在那段裡,不會另算一個連結。https 前面不能黏著英數字。
+# 只有 scheme 不分大小寫:整個 pattern 加 re.IGNORECASE 的話,排除非 ASCII 的字元類別會因為
+# İ、ı、Kelvin 符號、長 s 這些大小寫對應,連 i、k、s 都排除掉,主機名就被截斷。
+_TEXT_URL = re.compile(r"(?<![A-Za-z0-9_-])(?i:https?)://[^\s<>\"'`)\u0080-\U0010ffff]+")
+# 網址後面緊接的英文標點(句點、逗號)會留在主機名裡,只取開頭合法的那段。
+_HOST_PREFIX = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
 
 
 def text_link_domains(text: str) -> list[str]:
@@ -172,11 +182,10 @@ def text_link_domains(text: str) -> list[str]:
     cloro 的 ChatGPT 答案本文不帶網址,來源另外放在 citationPills,這裡會是空的。
     """
     domains: list[str] = []
-    for host in _TEXT_URL_HOST.findall(text):
-        host = host.lower()
-        if host.startswith("www."):
-            host = host[4:]
-        if host not in OPAQUE_DOMAINS and host not in domains:
+    for url in _TEXT_URL.findall(text):
+        m = _HOST_PREFIX.match(domain_of(url))
+        host = m.group(0) if m else ""
+        if host and host not in OPAQUE_DOMAINS and host not in domains:
             domains.append(host)
     return domains
 

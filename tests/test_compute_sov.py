@@ -519,6 +519,46 @@ def check_text_links_cli(c: Checker) -> None:
             print(p.stderr)
 
 
+def check_link_hosts(c: Checker, m) -> None:
+    """網址的主機名照網址的規則讀,答案本文和來源清單用同一套。
+
+    @ 前面是帳號,不是主機:https://example.com@other.example.net/ 連到的是
+    other.example.net,照字面切會算成連到品牌。夾在另一個網址裡的網址(網頁封存、轉址)
+    是那個網址的一部分,不是另一個連結。
+    """
+    s = m.score_answer("Plans: https://example.com@other.example.net/plans", [],
+                       "example.com", [])
+    c.eq("本文連結:主機是 @ 後面那段", s["text_link_domains"], ["other.example.net"])
+    c.false("本文連結:@ 前面寫品牌網域,不算連到品牌", s["brand_linked_in_text"])
+
+    s = m.score_answer("Archived: https://web.archive.org/web/2024/https://www.example.com/plans",
+                       [], "example.com", [])
+    c.eq("本文連結:夾在另一個網址裡的網址不另算", s["text_link_domains"], ["web.archive.org"])
+    c.false("本文連結:封存網址裡夾著品牌網址,不算連到品牌", s["brand_linked_in_text"])
+
+    s = m.score_answer("Not a link: xhttps://example.com/", [], "example.com", [])
+    c.eq("本文連結:https:// 前面黏著英數字時不是網址", s["text_link_domains"], [])
+
+    # 中文常直接接著網址寫;主機名裡的 i、k、s 也要讀完整
+    # (re.IGNORECASE 配上排除非 ASCII 的字元類別,會連這三個字母一起排除)。
+    s = m.score_answer("參考https://kiosk.example.com:8443/docs。另見 HTTPS://WWW.Example.COM/plans",
+                       [], "example.com", [])
+    c.eq("本文連結:中文緊接在前也算,連接埠去掉,大寫照讀,主機名不被截斷",
+         s["text_link_domains"], ["kiosk.example.com", "example.com"])
+
+    s = m.score_answer("Visit https://www.example.com. Or https://acme.io, today.", [],
+                       "example.com", [])
+    c.eq("本文連結:網址後面緊接的英文句點、逗號不算進主機名", s["text_link_domains"],
+         ["example.com", "acme.io"])
+    c.true("本文連結:句尾的品牌網址照算", s["brand_linked_in_text"])
+
+    s = m.score_answer("x", ["https://example.com@other.example.net/",
+                             "https://name@news.site:8443/a"], "example.com", [])
+    c.eq("來源清單:帳號和連接埠都去掉,只留主機", s["cited_domains"],
+         ["other.example.net", "news.site"])
+    c.false("來源清單:@ 前面寫品牌網域,不算品牌被引用", s["brand_cited"])
+
+
 def main() -> int:
     m = load()
     c = Checker()
@@ -532,6 +572,7 @@ def main() -> int:
     check_brand_domains_cli(c)
     check_text_links(c, m)
     check_text_links_cli(c)
+    check_link_hosts(c, m)
     n = check_recorded(c, m)
     if n:
         print(f"含 {n} 個真實錄製的工具輸出")
