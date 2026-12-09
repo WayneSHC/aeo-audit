@@ -9,6 +9,7 @@
 [Adding a product](https://gumroad.com/help/article/149-adding-a-product)、
 [Getting paid](https://gumroad.com/help/article/13-getting-paid)、
 [Gumroad Discover](https://gumroad.com/help/article/79-gumroad-discover)、
+[Gumroad's fees](https://gumroad.com/help/article/66-gumroads-fees)、
 [Pricing](https://gumroad.com/pricing)。
 
 ## 帳號設定（第一次上架前）
@@ -18,7 +19,9 @@
    - 餘額滿 US$100 才撥款，可選每週、每月或每季。每筆銷售要在餘額裡放滿 7 天。
    - 台灣的銀行帳戶是週二撥款，匯款要 2–7 個工作天。
    - 第一次累積到約 US$100、3–4 筆銷售時，Gumroad 會做 1–3 週的帳號審核。不要自己買自己的商品測試，會被當成詐欺；用後台的 test purchase。
-2. **費用**：沒有月費。每筆抽 10% + US$0.50；從 Gumroad Discover 推薦成交的抽 30%。$0 的下載不收費。
+2. **費用**：沒有月費。每筆抽 10% + US$0.50，刷卡手續費 2.9% + US$0.30 另計；買家用 PayPal 付款的，另扣 PayPal 的手續費。
+   從 Gumroad Discover 推薦成交的抽 30%，已含手續費。$0 的下載不收費。
+   例：一筆 US$5 的刷卡銷售，扣掉 US$1.00 + US$0.45，實拿約 US$3.55。
 3. **稅**：Gumroad 是登記的賣方（merchant of record），各國的銷售稅由它代收代繳。你自己的所得稅還是要自己報。
 4. **Discover（站內推薦）**：新帳號一開始上不了。要先填好收款設定、靠真實銷售累積 US$100 餘額，再通過約 3 週的審核；
    商品本身也要有一筆成功的銷售、選好分類、開著評分。所以一開始的買家要靠你自己帶，例如 GitHub README。
