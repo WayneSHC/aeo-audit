@@ -629,7 +629,8 @@ def main() -> int:
     if n:
         print(f"含 {n} 個真實錄製的工具輸出")
     else:
-        print("尚未錄製平台工具的真實輸出(tests/fixtures/agensi/ 是空的)。"
+        print("沒有平台工具的真實錄製輸出(tests/fixtures/agensi/ 裡沒有 .json 檔)。"
+              "錄製檔不進版控,只在錄製的電腦上有。"
               "以上只驗證了依工具說明合成的格式,驗不到說明與實際輸出的落差。")
 
     print(f"通過 {c.passed} 項")
