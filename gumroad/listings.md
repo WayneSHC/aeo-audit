@@ -43,7 +43,7 @@
 | 網址 | `aeo-audit` |
 | Call to action | I want this! |
 | 檔案 | `dist/gumroad/aeo-audit-<版本>.zip`，放在 Content 分頁 |
-| 封面、縮圖 | 還沒做，選填 |
+| 封面、縮圖 | 2026-12-10 做好並上傳到草稿：封面 2560×1440，縮圖 1200×1200，都是 PNG，圖檔沒放進這個 repo。Gumroad 的規定：封面要橫式、至少 1280×720px、72 DPI；縮圖要正方形、至少 600×600px。圖上的字是照下面的文案寫的，包括「26 AI CRAWLERS」和「2 SKILLS」這兩個數字；文案或數字改了，圖要重畫 |
 | 評分 | 開著（Discover 的條件） |
 
 ### 名稱
