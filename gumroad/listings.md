@@ -33,7 +33,8 @@
 
 2026-12-09 決定：照開源版打包，買家輸入 0 就能下載，也能自己決定付多少。頁面寫明 GitHub 上免費。
 
-2026-12-10：草稿建好了（商品頁、zip、Share 分頁都存了），等收款設定好再發布。
+2026-12-10：草稿建好了（商品頁、zip、Share 分頁都存了）。收款設定要填銀行帳號才算設好，
+決定先放草稿，銀行資料準備好再設收款、發布。證件照和居住證明可以晚點交，Stripe 會等有銷售後才要。
 
 | 欄位 | 內容 |
 |---|---|
@@ -135,7 +136,7 @@ Call to action 下面那一行。
 | Language | Python |
 | Framework | 不填，選項裡沒有適用的 |
 | Includes source code | 開 |
-| License | 還沒決定。選項只有 Personal、Commercial、Extended commercial，對不上 Apache-2.0 |
+| License | Extended commercial（2026-12-10 決定）。選項只有 Personal、Commercial、Extended commercial，沒有 Apache-2.0，選最接近的；實際授權還是看 zip 裡的 Apache-2.0 |
 | 標籤 | `aeo`、`geo`、`seo`、`ai-search`、`claude-code`、`chatgpt`、`perplexity`、`robots-txt` |
 
 2026-12-10 在後台查的：
