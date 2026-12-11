@@ -327,19 +327,22 @@ Audit https://mysite.com to see if AI bots are blocked.
 
 ---
 
-## Listing B:AI Answer Share-of-Voice Sampler(建議 US$9.99,未上架)
+## Listing B:AI Answer Share-of-Voice Sampler(US$9.99,已上架)
 
-還沒上架。這一節是送審用的逐欄文案,欄位照 Listing A 排;英文區塊直接貼,中文是說明。
-套件用 `python3 agensi/build.py` 產生 `dist/agensi/ai-answer-sov-sampler.zip`。改了 SKILL.md 或腳本,要重新組裝,再回頭對一次這裡的說法。
-上架後在後台改了文案,這裡要跟著改。
+2026-12-11 送審,同一天審核通過上架:https://www.agensi.io/skills/ai-answer-share-of-voice-sampler
 
-付費 listing 上線前要接好收款方式(台灣走 Zoneless)。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
+這一節是逐欄文案,欄位照 Listing A 排;英文區塊直接貼,中文是說明。2026-12-11 上架後,和公開頁內嵌的 listing 資料逐欄對過:
+除了平台在標籤最前面加的分類標籤 `marketing`,每一欄都和這裡一字不差。
+套件用 `python3 agensi/build.py` 產生 `dist/agensi/ai-answer-sov-sampler.zip`。改了 SKILL.md 或腳本,要重新組裝、上傳新版,再回頭對一次這裡的說法。
+在後台改了文案,這裡要跟著改。
+
+付費 listing 要先接好收款方式(台灣走 Zoneless),送審前已接好。身分驗證是領款的條件:收入可領之後 12 個月內沒完成,那筆錢會失效(條款 7.3b)。30 天內退款會收回創作者分潤。
 
 | 欄位 | 內容 |
 |---|---|
 | 名稱 | AI Answer Share-of-Voice Sampler |
 | skill name | `ai-answer-sov-sampler` |
-| 價格(建議) | US$9.99 一次性 |
+| 價格 | US$9.99 一次性(表單的價格框標示只收整數,9.99 照樣存進去、送審也過了) |
 | 分類 | Marketing & SEO |
 | 相容性 | Universal(不限定 agent),另附 Compatibility Note:要能呼叫 Agensi 工具、能跑 Python |
 | 附加工具 | 必要:cloro「ChatGPT answer with web search」、AnyAPI「Perplexity Search」。存檔時表單會問要不要加工具,這兩個都要加,不能按「Continue without tools」。SKILL.md 以這兩個名稱指稱工具,名稱不同時要同步改 SKILL.md。工具價格會變,listing 和 SKILL.md 都不寫價格(Agensi 文件 /docs/skills-that-use-tools 的送審清單)。工具在 live skill 裡實際跑過才有 +10% 排名加權。 |
@@ -437,12 +440,98 @@ Needs an agent that can call Agensi tools through the Agensi connector, such as 
 
 ### Demo
 
-還沒定。後台「See it in action (demo)」那一區的 The request 和 The result 兩格一定要換掉:上傳 ZIP 後,表單會自己編一段示範請求和結果,不換就會留在公開頁上。
-存檔時的連結檢查也管這兩格,網址和網域只能用 example.com 這類範例網域(見 Listing A 的 Demo)。
+後台「See it in action (demo)」那一區的 The request 和 The result 兩格。公開頁的標題是 Example session with this skill installed,
+預設收起,按 Show full output 才展開;Result 照 Markdown 顯示,三張表都正常。上傳 ZIP 後表單會自己編一段示範請求和結果,一定要換掉。
+
+內容是 2026-12-11 以 Matomo(開源網站分析工具,選它是因為名稱可以公開,我們和它沒有關係)實跑一小輪的結果:
+5 題 × ChatGPT、Perplexity × 每格 2 次,共 20 個回答,工具費 US$0.07。數字出自那次 compute_sov.py 輸出的 sov.json,
+引文從存下的回答原文複製;事實核對對照 matomo.org 當天的公開頁。每格 2 次低於 skill 預設的 3 次,所以 Result 開頭寫明每一列都是低信心。
+
+連結檢查:Listing A 的測試站完整網址在存檔時被擋過。這份 Demo 的網域都不帶 https://,matomo.org 這類真實網域在草稿自動存檔和送審時都沒被擋。
+
+Request:
+
+```
+Measure how often ChatGPT and Perplexity recommend Matomo when people ask which web analytics tool to use. Its sites are matomo.org and matomo.cloud. Use the 5 questions we approved, in US English, 2 samples each.
+```
+
+Result:
+
+````markdown
+## AI answer share of voice: Matomo
+
+*A real run from 11 December 2026 for Matomo, an open-source web analytics platform, picked because its name can be shown. We're not affiliated with Matomo. Nothing is renamed and the numbers are unchanged.*
+
+**Proxy measurement.** Answers were collected through Agensi tools, not from the ChatGPT or Perplexity apps a signed-in person uses.
+
+- 5 questions × 2 engines × 2 samples: 20 answers, all usable, none retried. Tool fees: US$0.07.
+- 2 samples is below the skill's default of 3, so every row below is low confidence.
+- The ChatGPT tool was set to the US. The Perplexity tool has no location setting. All 20 answers were in English.
+- None of the questions name the brand.
+
+## By engine
+
+| Engine | Brand cited | Linked in the answer text | Brand mentioned |
+|---|---|---|---|
+| ChatGPT | 9 of 10 | – | 9 of 10 |
+| Perplexity | 4 of 10 (in its search results) | 3 of 10 | 8 of 10 |
+
+Both engines name Matomo in most answers. Perplexity names it twice as often as its search returns Matomo's own pages.
+
+## Per question
+
+| Question | Engine | Cited | Linked in text | Mentioned | Top cited domains | What the answer said |
+|---|---|---|---|---|---|---|
+| I run a small WordPress blog and want visitor stats without showing a cookie banner. What analytics tool should I use? | ChatGPT | 1 of 2 | – | 1 of 2 | github.com (2), independentwp.com (2), ingest.plausible.io (2) | "For a small WordPress blog, I'd recommend Independent Analytics." Matomo came third in the other answer. |
+| | Perplexity | 0 of 2 | 0 of 2 | 0 of 2 | convertnow.tools (2), plausible.io (2), wordpress.com (2) | "For a small blog, Independent Analytics is a good pick" |
+| Our company in the EU wants to stop using Google Analytics because of GDPR. What are good alternatives? | ChatGPT | 2 of 2 | – | 2 of 2 | betterineurope.eu (2), commission.europa.eu (2), cookieconfirm.com (2) | Matomo second after Plausible in both: "Best for: Companies wanting something closer to Google Analytics in functionality." |
+| | Perplexity | 2 of 2 | 1 of 2 | 2 of 2 | eualts.eu (2), europealternative.com (2), europeantechmap.eu (2) | "Matomo is the best-known option and can be self-hosted or used in the cloud" |
+| What's the best open-source web analytics platform for a mid-sized online store? | ChatGPT | 2 of 2 | – | 2 of 2 | bootstrap.build (2), conclick.io (2), itechguides.com (2) | "For a mid-sized online store, my top recommendation is Matomo." |
+| | Perplexity | 0 of 2 | 0 of 2 | 2 of 2 | bootstrap.build (2), cgt.octabyte.io (2), contentsquare.com (2) | "Matomo is the strongest pick for a mid-sized online store." Both answers, with no Matomo page in the search results. |
+| Which website analytics tools let us keep all the visitor data on our own servers? | ChatGPT | 2 of 2 | – | 2 of 2 | analytics-alternatives.com (2), bootstrap.build (2), goatcounter.com (2) | Matomo first in both: "Closest alternative to Google Analytics." |
+| | Perplexity | 2 of 2 | 2 of 2 | 2 of 2 | cgt.octabyte.io (2), joncphillips.com (2), leadfeeder.com (2) | "Plausible Community Edition, Matomo, and Umami can all be self-hosted" |
+| We're a nonprofit with almost no budget. Which website analytics tool would you recommend? | ChatGPT | 2 of 2 | – | 2 of 2 | analytics.google.com (2), humblytics.com (2), kurums.com (2) | Google Analytics 4 first, then "3. Matomo — best for privacy and data ownership" |
+| | Perplexity | 0 of 2 | 0 of 2 | 2 of 2 | appterly.com (2), blog.techsoup.org (2), devcollaborative.com (2) | "Matomo's free self-hosted version is an option, though it requires hosting" |
+
+With 2 samples most domains tie at 2, and the script lists ties alphabetically. matomo.org also has 2 in every row where Cited is 2 of 2, but sorts after the three shown.
+
+## Share of voice: domains cited, across all 20 answers
+
+| Rank | Domain | Answers | What it is |
+|---|---|---|---|
+| 1 | **matomo.org** | 13 | the brand |
+| 2 | plausible.io | 12 | competitor |
+| 3 | wordpress.org | 9 | WordPress plugin directory |
+| 4 | leadfeeder.com | 7 | a software company's blog posts comparing analytics tools |
+| 5 | bootstrap.build | 6 | articles ranking analytics tools |
+| 5 | umami.is | 6 | competitor |
+
+Six more domains appear in 4 answers each, including posthog.com and github.com.
+
+Matomo's site is the most cited, one answer ahead of Plausible's. Among the links Perplexity's answers actually used, Plausible leads 4 to 3.
+
+## Fact-check (judgment)
+
+15 distinct claims about Matomo, checked against matomo.org on the same day: 12 correct, 0 wrong, 0 outdated, 3 unverifiable (kept out of any ratio).
+
+- Correct: self-hosting is free, while heatmaps and funnels cost extra. Matomo's ecommerce page says the same.
+- Correct: Matomo's operating company is registered in New Zealand. Both ChatGPT answers to the EU question pointed this out.
+- Correct, with the caveat kept: one answer listed "Can be configured without cookies." for Matomo. Matomo's own FAQ adds that switching cookies off doesn't by itself remove the need for consent in most European countries, and the same answer said consent requirements "depend on configuration and jurisdiction".
+- Unverifiable: "Closest alternative to Google Analytics", "Large plugin ecosystem", and a comparison table that marks Matomo as having no consent manager. These are opinions, or not stated on Matomo's pages.
+
+## What to look at first (judgment)
+
+1. The WordPress question is the gap. Perplexity didn't name Matomo in either answer, and ChatGPT named it in one, third after Plausible and Independent Analytics. Both engines led with WordPress plugins and Plausible. Matomo does have a WordPress plugin, and ChatGPT cited its plugin page in 6 of its 10 answers.
+2. Perplexity names Matomo more than it uses Matomo's pages. For the store and nonprofit questions it named Matomo in all 4 answers, but its search returned no Matomo page, so it drew on articles that rank analytics tools. Pages that answer those two questions directly are worth checking.
+3. Plausible is one answer behind overall and ahead in the links Perplexity's answers used.
+
+These results are a proxy measurement and a single-point-in-time snapshot. AI answers are not deterministic, so reading a trend needs repeated measurements.
+````
 
 ### Tags
 
 順序照重要性排:Listing A 存了 14 個標籤,公開頁只顯示前 8 個,而且平台加的類別標籤排在最前面。
+上架後存的是 10 個:平台在最前面加了分類標籤 `marketing`,後面 9 個和下面一樣。
 
 ```
 share-of-voice, ai-visibility, chatgpt, perplexity, aeo, geo, brand-monitoring, llm-citations, seo
@@ -499,7 +588,11 @@ Compare AI visibility between runs, with sample counts and spread to separate ch
 
 ### 不是我們寫的欄位
 
-上架後平台會自己產生 best_for 和 usage_example(Listing A 的 usage_example 拿真實網域當例子,編輯頁改不了)。上架後從公開頁內嵌的 listing 資料同步回來。
+平台自己產生的欄位,2026-12-11 從公開頁內嵌的 listing 資料讀回來:best_for 是下面這段,usage_example 是空的。
+
+```
+Samples customer questions repeatedly in ChatGPT and Perplexity; reports citation/mention rates, spread, and cited domains.
+```
 
 ---
 
