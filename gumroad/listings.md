@@ -49,8 +49,10 @@
 ### 名稱
 
 ```
-aeo-audit：AI 爬蟲與 AI 引用率稽核外掛（Claude Code）
+aeo-audit：AI 爬蟲與 AI 引用率稽核外掛｜AI Crawler and AI Citation Audit for Claude Code
 ```
+
+2026-12-12：加上英文副標，原本結尾的「（Claude Code）」併進英文那一段。草稿已經改成這個名稱，其他欄位沒動。
 
 ### Description
 
