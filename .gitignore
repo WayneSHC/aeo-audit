@@ -20,3 +20,6 @@ dist/
 
 # 觸發率探測的原始結果(含逐題輸出,每次都不同)
 probe-result.json
+
+# 不公開的資料(完整題組等)。公開 repo 只放範例
+private/

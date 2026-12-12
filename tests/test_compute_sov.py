@@ -687,9 +687,80 @@ def check_link_hosts(c: Checker, m) -> None:
     c.true("來源清單:主機名結尾有點也算品牌被引用", s["brand_cited"])
 
 
+def check_source_categories(c: Checker, m) -> None:
+    """引用來源的類別:論壇、影音、地圖、新聞……報告要講「AI 引用的是哪一類來源」。
+
+    分類只在 compute_sov.py 做,報告上的每個類別次數都能指回同一張表。
+    """
+    c.eq("ptt.cc 是論壇", m.classify_domain("ptt.cc", []), "forum")
+    c.eq("子網域照母網域分類:tw.news.yahoo.com 是新聞", m.classify_domain("tw.news.yahoo.com", []),
+         "news")
+    c.eq("google.com 搜尋和地圖分不開,不分類", m.classify_domain("google.com", []), "unclassified")
+    c.eq("maps.google.com 是地圖", m.classify_domain("maps.google.com", []), "maps")
+    c.eq("品牌網域優先:品牌架在痞客邦子網域上,算品牌不算部落格",
+         m.classify_domain("mybrand.pixnet.net", ["mybrand.pixnet.net"]), "brand")
+    c.eq("空字串不報錯,算未分類", m.classify_domain("", ["example.com"]), "unclassified")
+
+    seen: dict[str, str] = {}
+    dupes = []
+    for cat, domains in m.SOURCE_CATEGORY_DOMAINS.items():
+        for d in domains:
+            if d in seen:
+                dupes.append(f"{d}: {seen[d]} / {cat}")
+            seen[d] = cat
+    c.eq("分類表裡每個網域只屬於一個類別", dupes, [])
+    c.eq("分類表的類別都有標籤,且不含 brand 與 unclassified",
+         sorted(set(m.SOURCE_CATEGORY_DOMAINS) - (set(m.SOURCE_CATEGORY_LABELS)
+                                                  - {"brand", "unclassified"})), [])
+
+    s = m.score_answer("x", ["https://www.ptt.cc/bbs/a", "https://www.dcard.tw/f/x",
+                             "https://example.com/"], "example.com", [])
+    c.eq("樣本的類別不重複,依標籤順序", s["cited_source_categories"], ["brand", "forum"])
+
+    s = m.score_answer("x", ["https://vertexaisearch.cloud.google.com/a",
+                             "https://vertexaisearch.cloud.google.com/b"],
+                       "example.com", [], citation_domains=["Some Title", "youtube.com"])
+    c.eq("引擎給的網域讀不出來(Gemini 退回 title)時算未分類,不報錯",
+         s["cited_source_categories"], ["video", "unclassified"])
+
+    def sample(urls):
+        return m.score_answer("x", urls, "example.com", [])
+
+    old = {"brand_cited": False, "brand_mentioned": False, "brand_linked_in_text": False,
+           "cited_domains": ["ptt.cc"], "text_link_domains": []}
+    summary = m.summarize([sample(["https://www.ptt.cc/a"]),
+                           sample(["https://www.dcard.tw/f/x", "https://www.ptt.cc/b"]),
+                           old, {"error": "boom"}])
+    cats = summary["source_category_samples"]
+    c.eq("類別次數:兩筆引用論壇", cats.get("forum"), 2)
+    c.eq("沒出現的類別記 0,不省略", cats.get("video"), 0)
+    c.eq("每個類別都列出", list(cats), list(m.SOURCE_CATEGORY_LABELS))
+    c.eq("舊樣本沒有類別欄位照樣算在分母,失敗樣本不算", summary["usable_samples"], 3)
+
+    results = [{"query": "q1", "engines": {"perplexity": {"samples": [
+        sample(["https://www.ptt.cc/a", "https://unknown.example.org/x"]),
+        sample(["https://example.com/", "https://unknown.example.org/y", "https://other.tw/"]),
+        {"error": "boom"},
+    ]}}}]
+    for r in results:
+        for cell in r["engines"].values():
+            cell["summary"] = m.summarize(cell["samples"])
+    doc = m.build_document(results=results, brand_domain="example.com",
+                           brand_domain_input="example.com", brand_names=[],
+                           engines_used={"perplexity": "sonar"}, engines_skipped={},
+                           samples_per_query_per_engine=3, cost_estimate=None, caveat="x")
+    c.eq("整份文件附類別標籤", doc["source_category_labels"], m.SOURCE_CATEGORY_LABELS)
+    c.eq("整體類別的分母是所有可用樣本", doc["overall_source_categories"]["usable_samples"], 2)
+    c.eq("整體類別次數", doc["overall_source_categories"]["samples"]["forum"], 1)
+    c.eq("整體品牌次數", doc["overall_source_categories"]["samples"]["brand"], 1)
+    c.eq("未分類網域依樣本數排序,不含品牌與已分類網域",
+         doc["overall_unclassified_domains"], [["unknown.example.org", 2], ["other.tw", 1]])
+
+
 def main() -> int:
     m = load()
     c = Checker()
+    check_source_categories(c, m)
     check_parse(c, m)
     check_scoring(c, m)
     check_mentions(c, m)
