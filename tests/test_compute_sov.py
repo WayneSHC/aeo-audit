@@ -695,6 +695,8 @@ def check_source_categories(c: Checker, m) -> None:
     c.eq("ptt.cc 是論壇", m.classify_domain("ptt.cc", []), "forum")
     c.eq("子網域照母網域分類:tw.news.yahoo.com 是新聞", m.classify_domain("tw.news.yahoo.com", []),
          "news")
+    c.eq("udn 部落格是部落格,不跟著 udn.com 算新聞", m.classify_domain("blog.udn.com", []), "blog")
+    c.eq("udn 的新聞照樣是新聞", m.classify_domain("udn.com", []), "news")
     c.eq("google.com 搜尋和地圖分不開,不分類", m.classify_domain("google.com", []), "unclassified")
     c.eq("maps.google.com 是地圖", m.classify_domain("maps.google.com", []), "maps")
     c.eq("品牌網域優先:品牌架在痞客邦子網域上,算品牌不算部落格",
@@ -730,7 +732,8 @@ def check_source_categories(c: Checker, m) -> None:
            "cited_domains": ["ptt.cc"], "text_link_domains": []}
     summary = m.summarize([sample(["https://www.ptt.cc/a"]),
                            sample(["https://www.dcard.tw/f/x", "https://www.ptt.cc/b"]),
-                           old, {"error": "boom"}])
+                           old, {"error": "boom", "cited_domains": ["ptt.cc"],
+                                 "cited_source_categories": ["forum"]}])
     cats = summary["source_category_samples"]
     c.eq("類別次數:兩筆引用論壇", cats.get("forum"), 2)
     c.eq("沒出現的類別記 0,不省略", cats.get("video"), 0)
@@ -740,7 +743,13 @@ def check_source_categories(c: Checker, m) -> None:
     results = [{"query": "q1", "engines": {"perplexity": {"samples": [
         sample(["https://www.ptt.cc/a", "https://unknown.example.org/x"]),
         sample(["https://example.com/", "https://unknown.example.org/y", "https://other.tw/"]),
-        {"error": "boom"},
+        # Gemini 的網域讀不出來時退回 title,那不是網域,補不進分類表。
+        m.score_answer("x", ["https://vertexaisearch.cloud.google.com/a",
+                             "https://vertexaisearch.cloud.google.com/b"], "example.com", [],
+                       citation_domains=["some title", "unknown.example.org"]),
+        # 失敗樣本就算帶著網域和類別,也不進任何計數。
+        {"error": "boom", "cited_domains": ["ptt.cc", "error-only.example.net"],
+         "cited_source_categories": ["forum", "unclassified"]},
     ]}}}]
     for r in results:
         for cell in r["engines"].values():
@@ -750,11 +759,11 @@ def check_source_categories(c: Checker, m) -> None:
                            engines_used={"perplexity": "sonar"}, engines_skipped={},
                            samples_per_query_per_engine=3, cost_estimate=None, caveat="x")
     c.eq("整份文件附類別標籤", doc["source_category_labels"], m.SOURCE_CATEGORY_LABELS)
-    c.eq("整體類別的分母是所有可用樣本", doc["overall_source_categories"]["usable_samples"], 2)
-    c.eq("整體類別次數", doc["overall_source_categories"]["samples"]["forum"], 1)
+    c.eq("整體類別的分母是所有可用樣本", doc["overall_source_categories"]["usable_samples"], 3)
+    c.eq("整體類別次數,失敗樣本帶的類別不算", doc["overall_source_categories"]["samples"]["forum"], 1)
     c.eq("整體品牌次數", doc["overall_source_categories"]["samples"]["brand"], 1)
-    c.eq("未分類網域依樣本數排序,不含品牌與已分類網域",
-         doc["overall_unclassified_domains"], [["unknown.example.org", 2], ["other.tw", 1]])
+    c.eq("未分類網域依樣本數排序;不含品牌、已分類網域、不是網域的字串、失敗樣本的網域",
+         doc["overall_unclassified_domains"], [["unknown.example.org", 3], ["other.tw", 1]])
 
 
 def main() -> int:

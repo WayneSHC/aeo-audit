@@ -72,8 +72,9 @@ SOURCE_CATEGORY_DOMAINS = {
              "mirrormedia.mg", "pts.org.tw", "news.yahoo.com", "businesstoday.com.tw",
              "bnext.com.tw", "cw.com.tw", "gvm.com.tw", "managertoday.com.tw", "technews.tw",
              "inside.com.tw", "ithome.com.tw"),
+    # blog.udn.com 比 udn.com 長,最長比對會把它從新聞分出來。
     "blog": ("pixnet.net", "vocus.cc", "medium.com", "blogspot.com", "wordpress.com",
-             "matters.town"),
+             "matters.town", "blog.udn.com"),
     "vertical": ("hhh.com.tw", "100.com.tw", "searchome.net", "pro360.com.tw", "tasker.com.tw"),
     "reference": ("wikipedia.org", "wikiwand.com", "baike.baidu.com"),
     "government": ("gov.tw", "edu.tw"),
@@ -348,8 +349,9 @@ def summarize(samples: list[dict]) -> dict:
         "text_link_rate": round(text_linked / len(ok), 3) if has_text_links else None,
         "text_link_share_of_voice": rank_domains(
             Counter(d for s in ok for d in set(s.get("text_link_domains", []))), 15),
-        # 「n 次回答中有幾次引用到這一類」,分母是 usable_samples。沒出現的類別記 0,
-        # 每次輸出的欄位都一樣,前後比較時不會把「沒有這個欄位」讀成「沒量」。
+        # 「n 次回答中有幾次引用到這一類」,分母是 usable_samples。有可用樣本時每個類別都列出,
+        # 沒出現的記 0,前後比較時不會把「沒有這個類別」讀成「沒量」。全部失敗時,
+        # 這一項和 cited_samples 等次數一樣不輸出。
         # 沒有這個欄位的舊樣本照樣在分母裡,只是不計入任何類別。
         "source_category_samples": _category_counts(ok),
     }
@@ -371,10 +373,13 @@ def overall_source_categories(results: list[dict]) -> dict:
 
 
 def unclassified_domains(results: list[dict], brands: list[str], top: int = 15) -> list:
-    """沒被分類的引用網域,依樣本數排序。補分類表時從這裡看缺了誰。"""
+    """沒被分類的引用網域,依樣本數排序。補分類表時從這裡看缺了誰。
+
+    不是網域的字串(Gemini 讀不出網域時退回的 title)補不進分類表,不列。
+    """
     counter = Counter(
         d for s in _usable_samples(results) for d in set(s.get("cited_domains", []))
-        if classify_domain(d, brands) == "unclassified")
+        if _HOST.fullmatch(d) and classify_domain(d, brands) == "unclassified")
     return rank_domains(counter, top)
 
 
