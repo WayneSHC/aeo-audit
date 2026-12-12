@@ -2,6 +2,7 @@
 aeo-audit-*.json
 aeo-audit-*.html
 aeo-visibility-*.json
+aeo-visibility-*.html
 *.local.json
 
 # 金鑰
