@@ -69,6 +69,13 @@ uv run --script skills/aeo-visibility-check/scripts/measure.py \
 它會先估算呼叫次數與費用,等你確認才開始花錢。問題怎麼設計會直接決定結果有沒有意義,
 見 [`query-design.md`](skills/aeo-visibility-check/references/query-design.md)。
 
+量完可以產生一頁摘要(HTML,可印成 A4 PDF),或比較 24 小時內跑的兩輪,確認量尺可重現:
+
+```bash
+python3 skills/aeo-visibility-check/scripts/build_summary.py aeo-visibility-example.com-*.json
+python3 skills/aeo-visibility-check/scripts/compare_runs.py 第一輪.json 第二輪.json
+```
+
 ### 每個 bot 量測到什麼
 
 JSON 裡每一個爬蟲都是一筆完整記錄,宣告層與實地探測分開列:

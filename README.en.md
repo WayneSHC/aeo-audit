@@ -78,6 +78,14 @@ It estimates the call count and cost and waits for your confirmation before spen
 How you design the question set determines whether the results mean anything at all — see
 [`query-design.md`](skills/aeo-visibility-check/references/query-design.md).
 
+Afterwards you can build a one-page summary (HTML, prints to A4 PDF; the text is in Traditional
+Chinese), or compare two runs taken within 24 hours to check that the measurement reproduces:
+
+```bash
+python3 skills/aeo-visibility-check/scripts/build_summary.py aeo-visibility-example.com-*.json
+python3 skills/aeo-visibility-check/scripts/compare_runs.py first-run.json second-run.json
+```
+
 ### What gets measured per bot
 
 Every crawler is one complete record in the JSON, with the declared layer and the live probe

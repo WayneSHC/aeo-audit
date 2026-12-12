@@ -58,6 +58,10 @@ jobs:
       - run: python3 tests/test_compute_sov.py
       # 來源類別的順序與未分類網域的排名也不能依賴 hash 走訪順序。
       - run: PYTHONHASHSEED=random python3 tests/test_compute_sov.py
+      # 兩輪重現性判定與一頁摘要。數字都從 compute_sov 重算,摘要的網站排名也不能依賴 hash 順序。
+      - run: python3 tests/test_compare_runs.py
+      - run: python3 tests/test_build_summary.py
+      - run: PYTHONHASHSEED=random python3 tests/test_build_summary.py
       # Agensi 套件:組裝規則、可重現性,以及腳本單獨放進空目錄能不能跑。
       - run: python3 tests/test_agensi_build.py
 
