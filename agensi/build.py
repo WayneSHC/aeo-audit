@@ -119,6 +119,15 @@ def _is_embedded(node: ast.stmt) -> bool:
         isinstance(t, ast.Name) and t.id == "EMBEDDED_BOTS" for t in node.targets)
 
 
+# 寫在腳本裡的資料表。Agensi 的大小建議不含嵌入的資料,這些表和 EMBEDDED_BOTS 一樣不算進邏輯。
+DATA_TABLES = {"EMBEDDED_BOTS", "SOURCE_CATEGORY_LABELS", "SOURCE_CATEGORY_DOMAINS"}
+
+
+def _is_data_table(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Assign) and any(
+        isinstance(t, ast.Name) and t.id in DATA_TABLES for t in node.targets)
+
+
 def embed_bots(source: str, data: dict) -> str:
     """把 `EMBEDDED_BOTS = None` 那一行換成資料的 Python 字面值,並驗證換得正確。"""
     lines = source.splitlines(keepends=True)
@@ -221,7 +230,7 @@ def logic_bytes(source: str) -> int:
             if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
                     and isinstance(body[0].value.value, str)):
                 node.body = body[1:] or [ast.Pass()]
-    tree.body = [n for n in tree.body if not _is_embedded(n)]
+    tree.body = [n for n in tree.body if not _is_data_table(n)]
     return len(ast.unparse(tree).encode("utf-8"))
 
 

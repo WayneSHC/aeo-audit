@@ -104,6 +104,16 @@ def check_rules(c: Checker, b) -> None:
     c.true("description 含角括號被擋",
            b.check_skill_md(good.replace("Does a thing.", "Does <b>a</b> thing."), "demo-skill"))
 
+    logic = "def f():\n    return 1\n"
+    table = "SOURCE_CATEGORY_DOMAINS = {'forum': ('ptt.cc',) * 500}\n"
+    labels = "SOURCE_CATEGORY_LABELS = {'forum': '論壇' * 500}\n"
+    c.eq("來源分類表是嵌入的資料,不算進腳本邏輯大小",
+         b.logic_bytes(table + labels + logic), b.logic_bytes(logic))
+    c.true("分類表以外的大型常數照算",
+           b.logic_bytes("OTHER = ('x',) * 500\n" + logic) > b.logic_bytes(logic) and
+           b.logic_bytes("OTHER = " + repr(("ptt.cc",) * 500) + "\n" + logic)
+           > b.logic_bytes(logic))
+
     bots = {"list_reviewed": "2026-01-01", "bots": [{"ua": "X", "purpose": "retrieval"}]}
     src = "import json\nEMBEDDED_BOTS = None  # marker\n\ndef f():\n    return EMBEDDED_BOTS\n"
     out = b.embed_bots(src, bots)

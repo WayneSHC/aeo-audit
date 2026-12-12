@@ -201,10 +201,15 @@ End with this sentence: "These results are a proxy measurement and a single-poin
 | `measurement_type`, `measurement_caveat` | Always `proxy`, plus the caveat to keep in the report |
 | `brand_domains`, `brand_names` | What was matched. Domains are normalised, so `https://www.example.com/` becomes `example.com`. `brand_domain` repeats the first domain. |
 | `engines_used` | Engine and the tool it came from |
-| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `cited_samples`, `mentioned_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice`, `text_linked_samples`, `text_link_rate`, `text_link_share_of_voice` |
-| `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `text_link_domains`, `brand_cited`, `brand_linked_in_text`, `brand_mentioned`, `citation_field`, or `error` |
+| `results[].engines.<engine>.summary` | `usable_samples`, `failed_samples`, `cited_samples`, `mentioned_samples`, `citation_rate`, `mention_rate`, `citation_stdev`, `share_of_voice`, `text_linked_samples`, `text_link_rate`, `text_link_share_of_voice`, `source_category_samples` |
+| `results[].engines.<engine>.samples[]` | Each scored answer: `answer`, `citations`, `cited_domains`, `cited_source_categories`, `text_link_domains`, `brand_cited`, `brand_linked_in_text`, `brand_mentioned`, `citation_field`, or `error` |
 | `overall_share_of_voice` | Top 25 cited domains across all answers. Each answer counts a domain once. Each host is its own row, so the brand's subdomains and other sites appear separately. |
 | `overall_text_link_share_of_voice` | The same, counting only links written in the answer text. With these tools, only Perplexity's answers have them. |
+| `source_category_labels` | Source category ids and their labels. The labels are in Traditional Chinese because the domain table targets Taiwanese sources. |
+| `overall_source_categories` | `usable_samples` and, per category, how many usable answers cite it, across all queries and engines |
+| `overall_unclassified_domains` | Top 15 cited domains that are not in the category table, counted by answers |
+
+`source_category_samples` counts, per category, the usable answers that cite at least one source of that kind: the brand's own site, forums (PTT, Dcard, Mobile01, Reddit), social, video, maps, news, blogs, industry platforms, reference, government, or unclassified. The table only knows Taiwanese and major global sites, so report categories only for Taiwanese markets, and only when the user asks where AI answers draw from. Write "4 of 9 answers cite forums", never a share. Do not draw conclusions from the `unclassified` count: competitors' own sites land there, and nearly every answer has one.
 
 `cited_samples`, `mentioned_samples` and `text_linked_samples` count the usable answers behind each rate, so the report can say "2 of 3" without working it out from the rate.
 

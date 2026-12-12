@@ -56,6 +56,8 @@ jobs:
       - run: python3 tests/test_engines.py
       # 統計層與 Agensi 平台工具輸出的正規化(compute_sov.py,plugin 版與 Agensi 版共用)。
       - run: python3 tests/test_compute_sov.py
+      # 來源類別的順序與未分類網域的排名也不能依賴 hash 走訪順序。
+      - run: PYTHONHASHSEED=random python3 tests/test_compute_sov.py
       # Agensi 套件:組裝規則、可重現性,以及腳本單獨放進空目錄能不能跑。
       - run: python3 tests/test_agensi_build.py
 

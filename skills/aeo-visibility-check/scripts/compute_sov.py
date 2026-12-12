@@ -41,6 +41,45 @@ OPAQUE_DOMAINS = {
     "grounding-api-redirect.googleusercontent.com",
 }
 
+# 引用來源的類別。報告要能回答「AI 引用的是論壇、影音、地圖還是新聞」,
+# 光看網域排名看不出來。順序就是輸出的順序。
+SOURCE_CATEGORY_LABELS = {
+    "brand": "品牌官網",
+    "forum": "論壇與問答",
+    "social": "社群",
+    "video": "影音",
+    "maps": "地圖與商家",
+    "news": "新聞媒體",
+    "blog": "部落格",
+    "vertical": "行業平台",
+    "reference": "百科",
+    "government": "政府與學術機構",
+    "unclassified": "未分類",
+}
+
+# 只放確定存在的網域,比對規則和品牌網域相同(同網域或其子網域)。
+# 只看網域、不看路徑:Gemini 只給網域,依路徑分類會讓同一個來源在不同引擎分到不同類。
+# 因此 google.com 不分類(搜尋和地圖在網域層分不開)。
+# 每個網域只能出現在一個類別,由測試把關;補表時看輸出的 overall_unclassified_domains。
+SOURCE_CATEGORY_DOMAINS = {
+    "forum": ("ptt.cc", "dcard.tw", "mobile01.com", "reddit.com", "zhihu.com", "quora.com"),
+    "social": ("facebook.com", "instagram.com", "threads.net", "threads.com", "line.me",
+               "linkedin.com", "x.com", "twitter.com"),
+    "video": ("youtube.com", "youtu.be", "tiktok.com"),
+    "maps": ("maps.google.com", "maps.app.goo.gl", "g.page"),
+    "news": ("udn.com", "ltn.com.tw", "chinatimes.com", "ctee.com.tw", "ettoday.net", "setn.com",
+             "cna.com.tw", "storm.mg", "tvbs.com.tw", "nownews.com", "ctwant.com",
+             "mirrormedia.mg", "pts.org.tw", "news.yahoo.com", "businesstoday.com.tw",
+             "bnext.com.tw", "cw.com.tw", "gvm.com.tw", "managertoday.com.tw", "technews.tw",
+             "inside.com.tw", "ithome.com.tw"),
+    # blog.udn.com 比 udn.com 長,最長比對會把它從新聞分出來。
+    "blog": ("pixnet.net", "vocus.cc", "medium.com", "blogspot.com", "wordpress.com",
+             "matters.town", "blog.udn.com"),
+    "vertical": ("hhh.com.tw", "100.com.tw", "searchome.net", "pro360.com.tw", "tasker.com.tw"),
+    "reference": ("wikipedia.org", "wikiwand.com", "baike.baidu.com"),
+    "government": ("gov.tw", "edu.tw"),
+}
+
 CAVEAT = (
     "Proxy measurement. Answers were collected through API or tool calls, not from the "
     "consumer apps a signed-in person uses. Those apps apply different system prompts, "
@@ -120,6 +159,29 @@ def parse_brand_domains(raw: str) -> list[str]:
     if not domains:
         raise ValueError(f"cannot read a domain from {raw!r}")
     return domains
+
+
+def classify_domain(domain: str, brands: list[str]) -> str:
+    """網域 → SOURCE_CATEGORY_LABELS 的一個類別。
+
+    品牌網域最先比對:品牌架在別人的平台上(例如痞客邦子網域)時,算品牌。
+    其餘取最長的相符項目,結果和表的排列順序無關。
+    """
+    domain = (domain or "").lower()
+    if any(domain_matches(domain, b) for b in brands):
+        return "brand"
+    best, best_len = "unclassified", 0
+    for category, entries in SOURCE_CATEGORY_DOMAINS.items():
+        for entry in entries:
+            if len(entry) > best_len and domain_matches(domain, entry):
+                best, best_len = category, len(entry)
+    return best
+
+
+def source_categories_of(domains: list[str], brands: list[str]) -> list[str]:
+    """一筆回答引用到的類別,不重複,依 SOURCE_CATEGORY_LABELS 的順序。"""
+    found = {classify_domain(d, brands) for d in domains}
+    return [cat for cat in SOURCE_CATEGORY_LABELS if cat in found]
 
 
 def text_of(content) -> str:
@@ -236,6 +298,8 @@ def score_answer(answer, citations: list, brand_domain: str | list[str], brand_n
         "answer_chars": len(answer),
         "citations": citations,
         "cited_domains": domains,
+        # 和 Share of Voice 同一口徑:只分類來源清單,不分類本文連結。
+        "cited_source_categories": source_categories_of(domains, brands),
         "text_link_domains": linked,
         # 三種狀態要分開記:被引用(有連結)、僅被提及(無連結)、完全未出現。
         # 「提及但沒連結」是很常見也很可惜的狀態,合併統計會看不見。
@@ -285,7 +349,38 @@ def summarize(samples: list[dict]) -> dict:
         "text_link_rate": round(text_linked / len(ok), 3) if has_text_links else None,
         "text_link_share_of_voice": rank_domains(
             Counter(d for s in ok for d in set(s.get("text_link_domains", []))), 15),
+        # 「n 次回答中有幾次引用到這一類」,分母是 usable_samples。有可用樣本時每個類別都列出,
+        # 沒出現的記 0,前後比較時不會把「沒有這個類別」讀成「沒量」。全部失敗時,
+        # 這一項和 cited_samples 等次數一樣不輸出。
+        # 沒有這個欄位的舊樣本照樣在分母裡,只是不計入任何類別。
+        "source_category_samples": _category_counts(ok),
     }
+
+
+def _category_counts(samples: list[dict]) -> dict[str, int]:
+    counts = Counter(c for s in samples for c in set(s.get("cited_source_categories", [])))
+    return {cat: counts.get(cat, 0) for cat in SOURCE_CATEGORY_LABELS}
+
+
+def _usable_samples(results: list[dict]) -> list[dict]:
+    return [s for r in results for e in r["engines"].values()
+            for s in e["samples"] if "error" not in s]
+
+
+def overall_source_categories(results: list[dict]) -> dict:
+    ok = _usable_samples(results)
+    return {"usable_samples": len(ok), "samples": _category_counts(ok)}
+
+
+def unclassified_domains(results: list[dict], brands: list[str], top: int = 15) -> list:
+    """沒被分類的引用網域,依樣本數排序。補分類表時從這裡看缺了誰。
+
+    不是網域的字串(Gemini 讀不出網域時退回的 title)補不進分類表,不列。
+    """
+    counter = Counter(
+        d for s in _usable_samples(results) for d in set(s.get("cited_domains", []))
+        if _HOST.fullmatch(d) and classify_domain(d, brands) == "unclassified")
+    return rank_domains(counter, top)
 
 
 def overall_share_of_voice(results: list[dict], top: int = 25,
@@ -317,6 +412,10 @@ def build_document(*, results: list[dict], brand_domain: str, brand_domain_input
         "cost_estimate": cost_estimate,
         "overall_share_of_voice": overall_share_of_voice(results, 25),
         "overall_text_link_share_of_voice": overall_share_of_voice(results, 25, "text_link_domains"),
+        "source_category_labels": dict(SOURCE_CATEGORY_LABELS),
+        "overall_source_categories": overall_source_categories(results),
+        "overall_unclassified_domains": unclassified_domains(
+            results, brand_domains or [brand_domain]),
         "results": results,
     }
 
