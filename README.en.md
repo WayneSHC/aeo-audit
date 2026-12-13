@@ -162,7 +162,14 @@ anything else as unverified.
 **Agensi.** A lighter edition of the technical audit is free on the Agensi skill marketplace:
 [AI Crawler Block Finder](https://agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality).
 It checks AI crawler access and JSON-LD, but doesn't compare JavaScript-rendered and static
-pages or measure Core Web Vitals. For both full skills, install from this repo as shown above.
+pages or measure Core Web Vitals.
+
+A paid Agensi edition of the visibility measurement is also available:
+[AI Answer Share-of-Voice Sampler](https://agensi.io/skills/ai-answer-share-of-voice-sampler).
+It asks ChatGPT and Perplexity through Agensi's tools, so it needs no API key of your own;
+each tool call is charged to your Agensi balance on top of the price. It doesn't cover Gemini
+and has no one-page summary or two-run comparison. For both full skills, install from this
+repo as shown above.
 
 ## What's in the box
 
