@@ -13,6 +13,8 @@
     門檻用 Bonferroni 校正,讓整體誤判率維持 5%:每項雙尾顯著水準 0.05/2k。
     不校正的話每項 5%,3 個引擎 6 項全過的機率只有 0.95^6 ≈ 74%,
     穩定的量尺每四次就有一次被判不穩,和逐格比的問題一樣大。
+  - z 與門檻都取到小數第三位再比,印出來的數字就是判定用的數字。
+  - 相隔時間用實際秒數判定,顯示時無條件進位到 0.1 小時,超過 24 小時不會印成 24.0。
 
 次數一律用 compute_sov.summarize() 對每格樣本重算,不讀存檔裡的摘要:
 方法論只有一份實作,舊版沒有次數欄位的結果也能比。
@@ -26,7 +28,7 @@ import argparse
 import json
 import math
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import NormalDist
 
@@ -38,6 +40,43 @@ FAMILY_ALPHA = 0.05
 MAX_GAP_HOURS = 24
 METRICS = {"mention": "mentioned_samples", "citation": "cited_samples"}
 METRIC_LABELS = {"mention": "提及率", "citation": "引用率"}
+# compute_sov.summarize() 對每筆沒有 error 的樣本直接讀這三個欄位。
+SAMPLE_KEYS = ("brand_mentioned", "brand_cited", "cited_domains")
+
+
+def check_measurement(doc) -> None:
+    """不是可見度量測結果就報 ValueError,不讓後面在半路崩潰或產出空白的結果。"""
+    if not isinstance(doc, dict):
+        raise ValueError("內容不是 JSON 物件")
+    tool = doc.get("tool")
+    if tool not in (None, "aeo-visibility-check"):
+        raise ValueError(f"這是 {tool} 的結果，不是可見度量測")
+    results = doc.get("results")
+    if not isinstance(results, list) or not results:
+        raise ValueError("沒有任何題目的量測結果")
+    for row in results:
+        engines = row.get("engines") if isinstance(row, dict) else None
+        if not isinstance(engines, dict):
+            raise ValueError("格式不對：每一題都要有 engines")
+        for cell in engines.values():
+            samples = cell.get("samples") if isinstance(cell, dict) else None
+            if not isinstance(samples, list) or not all(
+                    isinstance(s, dict) and ("error" in s or all(k in s for k in SAMPLE_KEYS))
+                    for s in samples):
+                raise ValueError("格式不對：樣本缺少必要欄位")
+
+
+def load_measurement(path: Path) -> dict:
+    """讀一份可見度量測結果。讀不到時報 OSError,內容不對時報 ValueError。"""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"{path.name} 不是合法的 JSON：{exc}") from None
+    try:
+        check_measurement(doc)
+    except ValueError as exc:
+        raise ValueError(f"{path.name} 不是可見度量測結果：{exc}") from None
+    return doc
 
 
 def engine_totals(doc: dict) -> dict[str, dict]:
@@ -112,8 +151,9 @@ def _reasons(a: dict, b: dict) -> tuple[list[str], float | None]:
     if ta is None or tb is None:
         reasons.append("量測時間缺漏或無法解讀")
     else:
-        gap = round(abs((tb - ta).total_seconds()) / 3600, 1)
-        if gap > MAX_GAP_HOURS:
+        delta = abs(tb - ta)
+        gap = -(-delta // timedelta(minutes=6)) / 10   # 無條件進位到 0.1 小時
+        if delta > timedelta(hours=MAX_GAP_HOURS):
             reasons.append(f"兩輪相隔 {gap} 小時，超過 {MAX_GAP_HOURS} 小時")
     return reasons, gap
 
@@ -122,8 +162,8 @@ def _metric(ta: dict, tb: dict, key: str, limit: float) -> dict:
     ka, na, kb, nb = ta[key], ta["usable_samples"], tb[key], tb["usable_samples"]
     if na == 0 or nb == 0:
         return {"a": [ka, na], "b": [kb, nb], "z": None, "within": None}
-    z = two_proportion_z(ka, na, kb, nb)
-    return {"a": [ka, na], "b": [kb, nb], "z": round(z, 3), "within": z <= limit}
+    z = round(two_proportion_z(ka, na, kb, nb), 3)
+    return {"a": [ka, na], "b": [kb, nb], "z": z, "within": z <= round(limit, 3)}
 
 
 def compare(doc_a: dict, doc_b: dict) -> dict:
@@ -190,15 +230,23 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit:
         return 2
     try:
-        a = json.loads(Path(args.first).read_text(encoding="utf-8"))
-        b = json.loads(Path(args.second).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        a = load_measurement(Path(args.first))
+        b = load_measurement(Path(args.second))
+    except OSError as exc:
         print(f"error: 讀不到量測結果：{exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
     r = compare(a, b)
     print(_report(r))
     if args.out:
-        Path(args.out).write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            Path(args.out).write_text(json.dumps(r, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
+        except OSError as exc:
+            print(f"error: 寫不出 --out：{exc}", file=sys.stderr)
+            return 2
     if not r["comparable"]:
         return 2
     return 0 if r["reproducible"] else 1
