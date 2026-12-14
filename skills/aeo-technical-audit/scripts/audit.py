@@ -175,6 +175,9 @@ def probe_once(url: str, ua: str, timeout: float,
                baseline_status: int, baseline_bytes: int) -> dict:
     """帶指定 User-Agent 實際發一次請求,並和瀏覽器 UA 的結果對照。
 
+    reason 是給人讀的說明,措辭可能調整;reason_code 是給程式判讀的穩定代碼
+    (apify/ 的 Actor 靠它把結論寫成英文)。新增一種判定時兩者都要給。
+
     只看絕對狀態碼會漏掉最陰險的一種阻擋:差別待遇。瀏覽器拿 200、
     bot 拿 404 或拿到只剩十分之一的內容,對 AI 而言等同被擋,
     但站方通常不知情,因為它不會出現在任何 robots.txt 裡。
@@ -184,33 +187,39 @@ def probe_once(url: str, ua: str, timeout: float,
         with httpx.Client(follow_redirects=True, timeout=timeout, headers=headers) as c:
             r = c.get(url)
     except httpx.HTTPError as exc:
-        return {"status": None, "bytes": 0, "blocked": True, "reason": f"network-error: {exc}"}
+        return {"status": None, "bytes": 0, "blocked": True,
+                "reason": f"network-error: {exc}", "reason_code": "network_error"}
 
     size = len(r.content)
     base = {"status": r.status_code, "bytes": size}
 
     if r.status_code in (401, 403, 429):
-        return {**base, "blocked": True, "reason": f"http-{r.status_code}"}
+        return {**base, "blocked": True, "reason": f"http-{r.status_code}",
+                "reason_code": "http_block"}
 
     lowered = r.text[:4000].lower()
     marker = next((m for m in CHALLENGE_MARKERS if m in lowered), None)
     if marker:
-        return {**base, "blocked": True, "reason": f"challenge-page: {marker!r}"}
+        return {**base, "blocked": True, "reason": f"challenge-page: {marker!r}",
+                "reason_code": "challenge_page"}
 
     if r.status_code >= 500:
-        return {**base, "blocked": None, "reason": "server-error(無法判定,建議重測)"}
+        return {**base, "blocked": None, "reason": "server-error(無法判定,建議重測)",
+                "reason_code": "server_error"}
 
     # 差別待遇:同一網址,瀏覽器可讀而此 bot 不可讀
     if baseline_status == 200 and r.status_code != 200:
         return {**base, "blocked": True,
-                "reason": f"差別待遇:瀏覽器 UA 得 200,此 bot 得 {r.status_code}"}
+                "reason": f"差別待遇:瀏覽器 UA 得 200,此 bot 得 {r.status_code}",
+                "reason_code": "differential_status"}
 
     # 軟性阻擋:狀態碼正常但內容被抽掉大半
     if baseline_bytes > 2000 and size < baseline_bytes * 0.4:
         return {**base, "blocked": True,
-                "reason": f"內容量僅為瀏覽器版本的 {size / baseline_bytes:.0%},疑似差別供稿"}
+                "reason": f"內容量僅為瀏覽器版本的 {size / baseline_bytes:.0%},疑似差別供稿",
+                "reason_code": "differential_size"}
 
-    return {**base, "blocked": False, "reason": "ok"}
+    return {**base, "blocked": False, "reason": "ok", "reason_code": "ok"}
 
 
 def live_probe(url: str, ua: str, timeout: float,
@@ -260,7 +269,7 @@ def live_probe(url: str, ua: str, timeout: float,
     # 所以獨立標記出來,不讓它偽裝成乾淨的是非題。
     passed = next(r for r in results if r.get("blocked") is not True)
     return {**passed, "blocked": None, "samples": n, "blocked_samples": k,
-            "consistent": False,
+            "consistent": False, "reason_code": "intermittent",
             "reason": (f"間歇性阻擋:{n} 次中 {k} 次被擋"
                        f"(樣本:{hits[0].get('reason')})。"
                        f"多半是 CDN 的機率性 bot 偵測,不是站方政策。")}
@@ -556,7 +565,8 @@ def audit(url: str, timeout: float, skip_render: bool, skip_probe: bool,
         binding = row.get("robots_txt") != "may_ignore"
         if skip_probe or (row["declared_allowed"] is False and binding):
             row["live"] = {"status": None, "blocked": None,
-                           "reason": "skipped" if skip_probe else "declared-disallowed"}
+                           "reason": "skipped" if skip_probe else "declared-disallowed",
+                           "reason_code": "skipped" if skip_probe else "declared_disallowed"}
         else:
             row["live"] = live_probe(url, row["ua"], timeout,
                                      page.status_code, len(page.content),
