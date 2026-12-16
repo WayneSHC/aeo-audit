@@ -1181,6 +1181,19 @@ def make_site_handler():
                         "fetch('http://10.255.255.5/api').catch(function () {});</script>"
                         "</body></html>")
                 return self._send(200, "text/html; charset=utf-8", html.encode())
+            if path == "/webrtc.html":
+                # WebRTC 的 STUN 走 UDP,不經過 HTTP 代理。頁面試著對指定的埠發一個。
+                port = "".join(ch for ch in self.path.partition("port=")[2] if ch.isdigit())
+                html = ("<html><head><title>WebRTC</title></head><body><main>"
+                        '<p id="out">pending</p></main><script>'
+                        "document.getElementById('out').textContent = "
+                        "'rtc:' + (typeof RTCPeerConnection);"
+                        "try { var pc = new RTCPeerConnection({iceServers: "
+                        "[{urls: 'stun:127.0.0.1:" + port + "'}]});"
+                        "pc.createDataChannel('x');"
+                        "pc.createOffer().then(function (o) { return pc.setLocalDescription(o); });"
+                        "} catch (e) {}</script></body></html>")
+                return self._send(200, "text/html; charset=utf-8", html.encode())
             if path == "/big5.html":
                 html = ('<html><head><meta http-equiv="Content-Type" content="text/html; '
                         'charset=big5"><title>台北市室內裝修</title></head>'
@@ -1348,6 +1361,29 @@ def check_runner(c: Checker) -> None:
             for host, label in (("10.255.255.2", "WebSocket"), ("10.255.255.3", "子資源的轉址"),
                                 ("10.255.255.4", "iframe"), ("10.255.255.5", "fetch")):
                 c.true(f"{label}連內部位址被擋", proxy.was_blocked(host))
+
+            # WebRTC:UDP 不經過代理,所以走代理時要整個關掉。
+            def stun_seen(run) -> tuple[dict, bool]:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                    udp.bind(("127.0.0.1", 0))
+                    udp.settimeout(0.5)
+                    result = run(f"webrtc.html?port={udp.getsockname()[1]}")
+                    try:
+                        udp.recvfrom(2048)
+                        return result, True
+                    except OSError:
+                        return result, False
+
+            direct, direct_udp = stun_seen(
+                lambda path: ex.Extras(command).run_render_probe(f"{base}/{path}", 10.0))
+            c.true("不經代理時 WebRTC 原樣可用(skill 的行為不變)",
+                   direct["available"] and "rtc:function" in direct["main_text"])
+            proxied, proxied_udp = stun_seen(lambda path: render(path, timeout=10.0)[0])
+            c.true("經代理時頁面拿不到 RTCPeerConnection",
+                   proxied["available"] and "rtc:undefined" in proxied.get("main_text", ""))
+            c.false("經代理時沒有 UDP 封包繞過代理", proxied_udp)
+            if not direct_udp:
+                print("    (這個環境下不經代理也收不到 STUN 封包,UDP 那一項沒有對照組)")
     finally:
         srv.shutdown()
 

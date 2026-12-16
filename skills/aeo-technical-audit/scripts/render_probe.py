@@ -24,6 +24,15 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 
+# 走代理時在每個 frame 載入前執行:把 WebRTC 的進入點拿掉。Chromium 的旗標已經擋住
+# 不經代理的 UDP,這是第二層,免得哪一版的旗標行為變了沒人發現。
+NO_WEBRTC = """
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
+  try { Object.defineProperty(window, name, {value: undefined, writable: false, configurable: false}); }
+  catch (e) {}
+}
+"""
+
 BOILERPLATE_TAGS = ["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg"]
 
 
@@ -72,7 +81,10 @@ def main() -> int:
             # 要擋就得擋在網路層,所以只提供「全部走代理」這一個開關,過濾交給代理做。
             # Chromium 預設不讓 localhost 與 169.254/16 走代理,<-loopback> 取消這個例外。
             proxy = {"server": args.proxy, "bypass": "<-loopback>"} if args.proxy else None
-            browser = p.chromium.launch(headless=True, proxy=proxy)
+            # WebRTC 的 UDP 不經過 HTTP 代理,走代理時要另外關掉,不然過濾有洞。
+            flags = (["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+                     if args.proxy else [])
+            browser = p.chromium.launch(headless=True, proxy=proxy, args=flags)
         except Exception as exc:
             head = str(exc).splitlines()[0]
             print(json.dumps({
@@ -82,6 +94,8 @@ def main() -> int:
             return 2
 
         page = browser.new_page(user_agent=BROWSER_UA, viewport={"width": 1280, "height": 900})
+        if args.proxy:
+            page.add_init_script(NO_WEBRTC)
         ms = args.timeout * 1000
         notes = []
 

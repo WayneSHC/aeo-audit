@@ -152,7 +152,8 @@ apify/
 - 私有位址的阻擋分三層：輸入的主機名稱先轉成實際送出的形式再檢查；每次 HTTP 請求（含每一次轉址、
   `audit.py` 自己發的請求）送出前再查 DNS 解析結果；Chromium 的所有流量經過本機過濾代理
   （`render_probe.py` 新增的 `--proxy`，預設不用），代理查完位址後自己連到查過的那個 IP，
-  所以轉址、iframe、WebSocket、彈出視窗與 DNS rebinding 都在同一個點擋下。主文件被帶到
+  所以轉址、iframe、WebSocket、彈出視窗與 DNS rebinding 都在同一個點擋下。WebRTC 的 UDP 不經過
+  HTTP 代理，走代理時另外關掉（Chromium 旗標加上移除 `RTCPeerConnection`）。主文件被帶到
   非公開位址時整份渲染結果丟棄。
 - 還擋不住的一種：`audit.py` 與取頁用的 HTTP 用戶端只在送出前查一次，沒有把連線釘在查過的 IP 上，
   DNS rebinding 可以讓它連到內部位址。那個回應只會進到買家自己的輸出，被稽核的網站讀不到，
