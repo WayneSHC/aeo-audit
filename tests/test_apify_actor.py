@@ -87,6 +87,27 @@ def check_input(c: Checker) -> None:
         c.raises(f"拒絕 {bad!r}", m.normalise_url, bad)
     c.raises("網址不是字串", m.normalise_url, 123)
 
+    # 檢查要做在「實際送出去的主機名稱」上。字面上繞得過去的寫法,解析器會把它
+    # 讀回內部位址:結尾多一個點、全形字元、表意文字句號、百分比編碼。
+    for bad in ["foo.internal.", "localhost.", "printer.local.", "http://127.0.0.1./",
+                "a.b。internal", "foo.ｉｎｔｅｒｎａｌ",
+                "ｌｏｃａｌｈｏｓｔ",
+                "http://１２７.０.０.１/",
+                "http://１０．０．０．５/",
+                "https://%6c%6fcalhost.example/", "https://exa mple.com/", "a..com",
+                "https://-bad-.example.com/", "x" * 64 + ".com",
+                ".".join(["a" * 60] * 5) + ".com", "http://127.1/", "http://0177.0.0.1/"]:
+        c.raises(f"拒絕 {bad!r}", m.normalise_url, bad)
+    c.eq("國際化網域轉成送出去的 ASCII 形式",
+         m.normalise_url("https://bücher.example/"), "https://xn--bcher-kva.example/")
+    c.eq("結尾的點去掉", m.normalise_url("https://Example.com./x"), "https://example.com/x")
+    c.eq("含底線與連字號的子網域可用",
+         m.normalise_url("https://my_shop-1.example.co.uk/"), "https://my_shop-1.example.co.uk/")
+    c.raises("放行本機位址時仍拒絕不合法的主機名稱",
+             m.normalise_url, "http://exa mple.test/", allow_private=True)
+    c.eq("放行本機位址時單一標籤的主機名稱可用",
+         m.normalise_url("http://localhost:8000/", allow_private=True), "http://localhost:8000/")
+
     c.eq("測試時可放行本機位址",
          m.normalise_url("http://127.0.0.1:8000/", allow_private=True),
          "http://127.0.0.1:8000/")
