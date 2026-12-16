@@ -127,8 +127,206 @@ def check_input(c: Checker) -> None:
         c.false("錯誤訊息是英文", any(ord(ch) > 0x2E7F for ch in str(exc)))
 
 
+# --------------------------------------------------------------------------
+# 頁面 SEO 量測
+# --------------------------------------------------------------------------
+
+FULL_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blue Widgets</title>
+  <meta name="description" content="Hand-made blue widgets, shipped worldwide.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://shop.example/widgets/blue">
+  <link rel="alternate" hreflang="en" href="https://shop.example/widgets/blue">
+  <link rel="alternate" hreflang="de" href="https://shop.example/de/widgets/blau">
+  <link rel="alternate" hreflang="x-default" href="https://shop.example/widgets/blue">
+  <meta property="og:title" content="Blue Widgets">
+  <meta property="og:image" content="https://shop.example/blue.png">
+</head>
+<body>
+  <svg><title>icon</title></svg>
+  <h1>Blue <em>Widgets</em>
+     for sale</h1>
+  <img src="a.png" alt="A blue widget">
+  <img src="spacer.gif" alt="">
+  <img src="b.png">
+</body>
+</html>"""
+
+PAGE_URL = "https://shop.example/widgets/blue"
+
+
+def analyze(m, html, url=PAGE_URL, status=200, headers=(), redirect_chain=()):
+    return m.analyze(html, url=url, status=status, headers=list(headers),
+                     redirect_chain=list(redirect_chain))
+
+
+def page(head: str = "", body: str = "", lang: str = ' lang="en"') -> str:
+    return f"<!doctype html><html{lang}><head>{head}</head><body>{body}</body></html>"
+
+
+def check_onpage(c: Checker) -> None:
+    m = load("onpage")
+
+    f = analyze(m, FULL_PAGE)
+    c.eq("標題", f["title"], "Blue Widgets")
+    c.eq("標題長度", f["title_length"], 12)
+    c.eq("svg 裡的 <title> 不算頁面標題", f["title_count"], 1)
+    c.eq("meta description", f["meta_description"], "Hand-made blue widgets, shipped worldwide.")
+    c.eq("meta description 長度", f["meta_description_length"], 42)
+    c.eq("meta description 數量", f["meta_description_count"], 1)
+    c.eq("canonical 指向自己", f["canonical_status"], "self")
+    c.eq("canonical 網址", f["canonical"], PAGE_URL)
+    c.eq("h1 內的行內標籤與換行攤平", f["h1"], ["Blue Widgets for sale"])
+    c.eq("h1 數量", f["h1_count"], 1)
+    c.eq("html lang", f["html_lang"], "en")
+    c.eq("有 viewport", f["viewport"], True)
+    c.eq("index, follow 不是 noindex", (f["noindex"], f["nofollow"]), (False, False))
+    c.eq("hreflang 數量", len(f["hreflang"]), 3)
+    c.eq("hreflang 有 x-default", f["hreflang_has_x_default"], True)
+    c.eq("hreflang 有自我參照", f["hreflang_self_reference"], True)
+    c.eq("Open Graph", f["open_graph"],
+         {"og:title": "Blue Widgets", "og:image": "https://shop.example/blue.png"})
+    c.eq("圖片數", f["images"], 3)
+    c.eq("alt=\"\" 是合法的裝飾圖,只有完全沒寫 alt 才算缺", f["images_missing_alt"], 1)
+    c.eq("狀態碼與最終網址", (f["status"], f["final_url"]), (200, PAGE_URL))
+    c.eq("沒有轉址", f["redirect_count"], 0)
+    c.eq("https", f["https"], True)
+
+    # --- canonical ---
+    def canon(head, url=PAGE_URL, headers=()):
+        return analyze(m, page(head), url=url, headers=headers)
+
+    c.eq("沒有 canonical", canon("")["canonical_status"], "missing")
+    c.eq("沒有 canonical 時值為 None", canon("")["canonical"], None)
+    r = canon('<link rel="canonical" href="/widgets/blue">')
+    c.eq("相對 canonical 以頁面網址解析", (r["canonical"], r["canonical_status"]),
+         (PAGE_URL, "self"))
+    c.eq("根路徑有沒有斜線視為相同",
+         canon('<link rel="canonical" href="https://a.com">', url="https://a.com/")["canonical_status"],
+         "self")
+    c.eq("主機名稱大小寫不影響",
+         canon('<link rel="canonical" href="https://SHOP.example/widgets/blue">')["canonical_status"],
+         "self")
+    c.eq("指向別頁", canon('<link rel="canonical" href="https://shop.example/widgets">')
+         ["canonical_status"], "other")
+    c.eq("查詢字串不同就是別頁",
+         canon('<link rel="canonical" href="/widgets/blue">',
+               url=PAGE_URL + "?color=navy")["canonical_status"], "other")
+    c.eq("兩個不同的 canonical 互相衝突",
+         canon('<link rel="canonical" href="/a"><link rel="canonical" href="/b">')
+         ["canonical_status"], "conflicting")
+    c.eq("兩個相同的 canonical 不算衝突",
+         canon('<link rel="canonical" href="/widgets/blue">'
+               '<link rel="canonical" href="https://shop.example/widgets/blue">')
+         ["canonical_status"], "self")
+    c.eq("rel 有多個值也認得",
+         canon('<link rel="Canonical nofollow" href="/widgets/blue">')["canonical_status"], "self")
+    c.eq("Link 標頭的 canonical",
+         canon("", headers=[("Link", '<https://shop.example/other>; rel="canonical"')])
+         ["canonical_status"], "other")
+    c.eq("空的 href 不算", canon('<link rel="canonical" href="">')["canonical_status"], "missing")
+
+    # --- noindex ---
+    def robots(head="", headers=()):
+        r = analyze(m, page(head), headers=headers)
+        return r["noindex"], r["nofollow"]
+
+    c.eq("meta robots noindex(大小寫不拘)",
+         robots('<meta name="robots" content="NOINDEX, follow">'), (True, False))
+    c.eq("content=none 等於 noindex 加 nofollow",
+         robots('<meta name="ROBOTS" content="none">'), (True, True))
+    c.eq("meta googlebot noindex",
+         robots('<meta name="googlebot" content="noindex">'), (True, False))
+    c.eq("X-Robots-Tag 標頭", robots(headers=[("X-Robots-Tag", "noindex, nofollow")]),
+         (True, True))
+    c.eq("X-Robots-Tag 指定 googlebot", robots(headers=[("x-robots-tag", "googlebot: noindex")]),
+         (True, False))
+    c.eq("只針對冷門 bot 的 X-Robots-Tag 不算整頁 noindex",
+         robots(headers=[("X-Robots-Tag", "otherbot: noindex")]), (False, False))
+    c.eq("unavailable_after 不是 bot 名稱",
+         robots(headers=[("X-Robots-Tag", "unavailable_after: 25 Jun 2030 15:00:00 PST")]),
+         (False, False))
+    c.eq("max-snippet 不是 noindex", robots('<meta name="robots" content="max-snippet:-1">'),
+         (False, False))
+    r = analyze(m, page('<meta name="robots" content="noindex">'),
+                headers=[("X-Robots-Tag", "googlebot: noindex")])
+    c.eq("noindex 的來源都列出來", r["noindex_sources"],
+         ["meta robots", "X-Robots-Tag (googlebot)"])
+    c.eq("原始值保留", (r["robots_meta"], r["x_robots_tag"]),
+         (["noindex"], ["googlebot: noindex"]))
+
+    # --- 缺漏與重複 ---
+    bare = analyze(m, page("", "<p>Hello</p>", lang=""))
+    c.eq("沒有標題", (bare["title"], bare["title_count"], bare["title_length"]), (None, 0, 0))
+    c.eq("沒有 description",
+         (bare["meta_description"], bare["meta_description_count"]), (None, 0))
+    c.eq("沒有 h1", (bare["h1"], bare["h1_count"]), ([], 0))
+    c.eq("沒有 lang", bare["html_lang"], None)
+    c.eq("沒有 viewport", bare["viewport"], False)
+    c.eq("沒有 hreflang 時自我參照不適用", bare["hreflang_self_reference"], None)
+    c.eq("沒有 hreflang", (bare["hreflang"], bare["hreflang_has_x_default"]), ([], False))
+    c.eq("沒有 Open Graph", bare["open_graph"], {})
+
+    dup = analyze(m, page("<title>One</title><title>Two</title>"
+                          '<meta name="description" content="a"><meta name="description" content="b">',
+                          "<h1>First</h1><h1>Second</h1>"))
+    c.eq("兩個標題取第一個", (dup["title"], dup["title_count"]), ("One", 2))
+    c.eq("兩個 description", dup["meta_description_count"], 2)
+    c.eq("兩個 h1", (dup["h1"], dup["h1_count"]), (["First", "Second"], 2))
+    c.eq("空白的標題視為沒有",
+         analyze(m, page("<title>   </title>"))["title"], None)
+    c.eq("標題裡的實體與多餘空白",
+         analyze(m, page("<title> Tom &amp; Jerry\n  &#8212; Shop </title>"))["title"],
+         "Tom & Jerry — Shop")
+    c.eq("空的 h1 仍算一個", analyze(m, page("", "<h1></h1>"))["h1_count"], 1)
+
+    # --- hreflang ---
+    hl = analyze(m, page('<link rel="alternate" hreflang="de" href="https://shop.example/de/">'
+                         '<link rel="alternate" hreflang="fr" href="https://shop.example/fr/">'))
+    c.eq("hreflang 缺自我參照", hl["hreflang_self_reference"], False)
+    c.eq("hreflang 沒有 x-default", hl["hreflang_has_x_default"], False)
+    c.eq("hreflang 內容", hl["hreflang"][0],
+         {"lang": "de", "href": "https://shop.example/de/"})
+    c.eq("沒有 hreflang 屬性的 alternate(如 RSS)不算",
+         analyze(m, page('<link rel="alternate" type="application/rss+xml" href="/feed">'))
+         ["hreflang"], [])
+
+    # --- 轉址與協定 ---
+    red = analyze(m, page(), url="https://www.a.com/",
+                  redirect_chain=["http://a.com/", "https://a.com/"])
+    c.eq("轉址次數", red["redirect_count"], 2)
+    c.eq("轉址鏈保留", red["redirect_chain"], ["http://a.com/", "https://a.com/"])
+    c.eq("非 https", analyze(m, page(), url="http://a.com/")["https"], False)
+    c.eq("狀態碼照實記錄", analyze(m, page(), status=404)["status"], 404)
+
+    # --- 壞掉或奇怪的 HTML 不能讓整批中斷 ---
+    for label, html in [("空字串", ""), ("純文字", "just some text"),
+                        ("沒關的標題", "<html><head><title>Never closed"),
+                        ("沒關的 h1", "<h1>Open <p>para"),
+                        ("亂碼標籤", "<<<>>> <meta <link rel= <h1"),
+                        ("NUL 字元", "<title>a\x00b</title>")]:
+        try:
+            r = analyze(m, html)
+            c.true(f"{label}:回傳完整的鍵", {"title", "canonical_status", "h1_count",
+                                              "noindex", "images"} <= set(r))
+        except Exception as exc:  # noqa: BLE001
+            c.true(f"{label}:丟出 {type(exc).__name__}: {exc}", False)
+    c.eq("沒關的標題仍讀得到", analyze(m, "<html><head><title>Never closed")["title"],
+         "Never closed")
+    huge = analyze(m, page("<title>" + "x" * 5000 + "</title>"))
+    c.eq("超長標題照實量長度", huge["title_length"], 5000)
+    c.eq("script 裡的字串不會被當成標籤",
+         analyze(m, page('<script>var s = "<h1>fake</h1><title>fake</title>";</script>'
+                         "<title>Real</title>", "<h1>Real</h1>"))["h1"], ["Real"])
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
+    ("頁面 SEO 量測", check_onpage),
 ]
 
 
