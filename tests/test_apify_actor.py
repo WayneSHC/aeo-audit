@@ -11,7 +11,12 @@ Actor 把 aeo-technical-audit 的量測包成按次計費的服務,另外補上�
 from __future__ import annotations
 
 import importlib
+import json
+import subprocess
 import sys
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +51,19 @@ class Checker:
             self.failed.append(f"{label}\n      丟出的是 {type(exc).__name__}: {exc}")
         else:
             self.failed.append(f"{label}\n      沒有丟出 ValueError,回傳 {got!r}")
+
+    def raises_as(self, label: str, exc_type, fn, *args, **kwargs):
+        """預期丟出指定型別的例外,回傳該例外(沒丟出時回傳 None)。"""
+        try:
+            got = fn(*args, **kwargs)
+        except exc_type as exc:
+            self.passed += 1
+            return exc
+        except Exception as exc:  # noqa: BLE001
+            self.failed.append(f"{label}\n      丟出的是 {type(exc).__name__}: {exc}")
+        else:
+            self.failed.append(f"{label}\n      沒有丟出 {exc_type.__name__},回傳 {got!r}")
+        return None
 
 
 def load(name: str):
@@ -829,11 +847,329 @@ def check_findings(c: Checker) -> None:
     c.eq("沒給狀態碼時是 None", m.error_row(PAGE_URL, "x")["httpStatus"], None)
 
 
+# --------------------------------------------------------------------------
+# 請求前的位址檢查(SSRF 防護)
+# --------------------------------------------------------------------------
+
+class FakeResolver:
+    def __init__(self, table: dict) -> None:
+        self.table = table
+        self.calls: list[str] = []
+
+    def __call__(self, host: str) -> list[str]:
+        self.calls.append(host)
+        answer = self.table.get(host, [])
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def check_netguard(c: Checker) -> None:
+    m = load("netguard")
+    resolver = FakeResolver({
+        "example.com": ["93.184.216.34"],
+        "v6.example.com": ["2606:2800:220:1:248:1893:25c8:1946"],
+        "rebind.example.com": ["10.0.0.5"],
+        "mixed.example.com": ["93.184.216.34", "127.0.0.1"],
+        "loop6.example.com": ["::1"],
+        "linklocal.example.com": ["fe80::1%en0"],
+        "mapped.example.com": ["::ffff:10.0.0.1"],
+        "metadata.example.com": ["169.254.169.254"],
+        "broken.example.com": OSError("dns failure"),
+        "junk.example.com": ["not-an-address"],
+    })
+    guard = m.Guard(resolver=resolver)
+
+    c.eq("公開網域通過", guard.check("example.com"), None)
+    c.eq("公開 IPv6 通過", guard.check("v6.example.com"), None)
+    for host in ["rebind.example.com", "mixed.example.com", "loop6.example.com",
+                 "linklocal.example.com", "mapped.example.com", "metadata.example.com",
+                 "broken.example.com", "nxdomain.example.com", "junk.example.com"]:
+        c.raises_as(f"擋下 {host}", m.BlockedAddress, guard.check, host)
+
+    before = len(resolver.calls)
+    for host in ["10.0.0.5", "127.0.0.1", "169.254.169.254", "::1", "localhost",
+                 "foo.internal", "printer.local", "intranet", "0x7f.0.0.1", ""]:
+        c.raises_as(f"擋下 {host!r}", m.BlockedAddress, guard.check, host)
+    c.eq("公開 IP 位址通過", guard.check("93.184.216.34"), None)
+    c.eq("名稱本身就看得出來的,不必查 DNS", len(resolver.calls), before)
+
+    fresh = m.Guard(resolver=resolver)
+    resolver.calls.clear()
+    fresh.check("Example.COM.")
+    fresh.check("example.com")
+    c.eq("主機名稱正規化後才查,而且有快取", resolver.calls, ["example.com"])
+    expired = m.Guard(resolver=resolver, ttl=0)
+    resolver.calls.clear()
+    expired.check("example.com")
+    expired.check("example.com")
+    c.eq("快取過期後重查", len(resolver.calls), 2)
+
+    exc = c.raises_as("錯誤是英文且點名主機", m.BlockedAddress, guard.check, "rebind.example.com")
+    c.true("錯誤訊息點名主機", exc is not None and "rebind.example.com" in str(exc))
+    c.false("錯誤訊息是英文", exc is not None and CJK_RE.search(str(exc)))
+
+    allow = m.Guard(allow_hosts=["127.0.0.1"], resolver=resolver)
+    c.eq("點名放行的主機通過", allow.check("127.0.0.1"), None)
+    c.raises_as("放行是逐一比對,不是整個關掉", m.BlockedAddress, allow.check, "10.0.0.5")
+    c.raises_as("放行 127.0.0.1 不等於放行 localhost", m.BlockedAddress, allow.check, "localhost")
+    c.eq("allow_hosts 與是否啟用", (allow.allow_hosts, guard.allow_hosts),
+         (frozenset({"127.0.0.1"}), frozenset()))
+
+
+# --------------------------------------------------------------------------
+# 渲染探測的包裝
+# --------------------------------------------------------------------------
+
+FAKE_PROBE = """
+import json, sys
+mode = sys.argv[1]
+if mode == "ok":
+    print(json.dumps({"main_text": "hello", "rendered_html_bytes": 5, "argv": sys.argv[2:]}))
+elif mode == "no-chromium":
+    print(json.dumps({"error": "Chromium 尚未安裝。"}, ensure_ascii=False), file=sys.stderr)
+    sys.exit(2)
+elif mode == "crash":
+    print("Traceback: 壞掉了", file=sys.stderr)
+    sys.exit(1)
+elif mode == "garbage":
+    print("<html>not json</html>")
+"""
+
+
+def check_extras(c: Checker) -> None:
+    m = load("actor_extras")
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = Path(tmp) / "fake_probe.py"
+        fake.write_text(FAKE_PROBE, encoding="utf-8")
+
+        def run(mode, **kw):
+            return m.Extras([sys.executable, str(fake), mode], **kw).run_render_probe(
+                "https://a.com/x", 12.0)
+
+        ok = run("ok")
+        c.eq("渲染成功", (ok["available"], ok["main_text"]), (True, "hello"))
+        c.eq("傳給探測腳本的參數", ok["argv"], ["https://a.com/x", "--timeout", "12.0"])
+        guarded = run("ok", public_only=True, allow_hosts=["127.0.0.1", "dev.test"])
+        c.eq("啟用位址檢查時把旗標傳下去", guarded["argv"],
+             ["https://a.com/x", "--timeout", "12.0", "--public-only",
+              "--allow-host", "127.0.0.1", "--allow-host", "dev.test"])
+        for mode in ("no-chromium", "crash", "garbage"):
+            r = run(mode)
+            c.eq(f"{mode}:標為不可用", r["available"], False)
+            c.true(f"{mode}:原因是英文", r["reason"] and not CJK_RE.search(r["reason"]))
+        c.true("沒裝 Chromium 時說明原因", "Chromium" in run("no-chromium")["reason"])
+
+    none = m.Extras(None).run_render_probe("https://a.com/", 5.0)
+    c.eq("沒有可用的渲染指令", none["available"], False)
+    c.true("原因是英文", none["reason"] and not CJK_RE.search(none["reason"]))
+    missing = m.Extras(["/nonexistent/interpreter", "x"]).run_render_probe("https://a.com/", 5.0)
+    c.eq("指令不存在時不丟例外", missing["available"], False)
+    cwv = m.Extras(None).fetch_crux("https://a.com/", None, 5.0)
+    c.eq("不查 Core Web Vitals", cwv["available"], False)
+    c.true("不查的原因是英文", not CJK_RE.search(cwv["reason"]))
+
+
+# --------------------------------------------------------------------------
+# 執行流程(本地 fixture 伺服器,經由不需要 Apify 的 CLI)
+# --------------------------------------------------------------------------
+
+def make_site_handler():
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_audit import FixtureHandler
+
+    class SiteHandler(FixtureHandler):
+        """在稽核測試的 fixture 站上加 sitemap、轉址與非 HTML 的網址。"""
+
+        def _send(self, status: int, ctype: str, body: bytes, **headers) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            base = f"http://{self.headers.get('Host')}"
+            path = self.path.split("?")[0]
+            if path == "/robots.txt":
+                body = (ROOT / "tests" / "fixtures" / "robots.txt").read_bytes()
+                return self._send(200, "text/plain; charset=utf-8",
+                                  body + f"\nSitemap: {base}/sitemap.xml\n".encode())
+            if path == "/sitemap.xml":
+                return self._send(200, "application/xml", urlset(
+                    f"{base}/index.html", f"{base}/short.html", f"{base}/csr.html",
+                    "https://other.example/x", f"{base}/file.pdf"))
+            if path == "/file.pdf":
+                return self._send(200, "application/pdf", b"%PDF-1.4 fake")
+            if path == "/moved":
+                return self._send(302, "text/plain", b"", Location="/index.html")
+            if path == "/escape":
+                return self._send(302, "text/plain", b"", Location="http://10.255.255.1/secret")
+            if path == "/js-escape.html":
+                html = ("<html><head><title>JS escape</title></head><body><main>"
+                        "<p>This sentence is public and stays on the page.</p></main>"
+                        "<script>location.href = 'http://10.255.255.1/secret';</script>"
+                        "</body></html>")
+                return self._send(200, "text/html; charset=utf-8", html.encode())
+            if path == "/big5.html":
+                html = ('<html><head><meta http-equiv="Content-Type" content="text/html; '
+                        'charset=big5"><title>台北市室內裝修</title></head>'
+                        "<body><h1>室內裝修</h1></body></html>")
+                return self._send(200, "text/html", html.encode("big5"))
+            return super().do_GET()
+
+    return SiteHandler
+
+
+def run_cli(args: list[str], timeout: int = 600):
+    cmd = ["uv", "run", "--script", str(SRC / "runner.py"), *args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    return proc, rows
+
+
+def site_checks(row: dict) -> list[str]:
+    return [f["check"] for f in row["findings"] if f["check"].startswith("site.")]
+
+
+def severity_of(row: dict, check: str):
+    return next((f["severity"] for f in row["findings"] if f["check"] == check), None)
+
+
+def check_runner(c: Checker) -> None:
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_site_handler())
+    except PermissionError as exc:
+        c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    local = ["--allow-host", "127.0.0.1"]
+    try:
+        # --- 多頁:網站層級的檢查只做一次 ---
+        proc, rows = run_cli([f"{base}/index.html", "--max-pages", "3", "--confirm", "1",
+                              "--no-render", *local])
+        c.eq("多頁執行成功", proc.returncode, 0)
+        if proc.returncode != 0:
+            c.true("stderr:" + proc.stderr[-600:], False)
+        c.eq("輸出 3 列", len(rows), 3)
+        if len(rows) == 3:
+            first, second, third = rows
+            c.eq("依 sitemap 的順序,略過起始頁本身",
+                 [r["url"] for r in rows],
+                 [f"{base}/index.html", f"{base}/short.html", f"{base}/csr.html"])
+            c.eq("都沒有錯誤", [r["error"] for r in rows], [None, None, None])
+            c.eq("只有第一列是網站第一頁", [r["isSiteEntry"] for r in rows], [True, False, False])
+            c.eq("第一列有全部的網站層級檢查", sorted(site_checks(first)),
+                 ["site.ai_crawlers_live", "site.robots_txt", "site.sitemap"])
+            c.eq("其餘兩列沒有網站層級檢查", (site_checks(second), site_checks(third)), ([], []))
+            c.true("實測抓到差別待遇的 bot", "Perplexity-User" in (first["aiBotsBlocked"] or []))
+            c.true("實測抓到差別供稿的 bot", "DuckAssistBot" in (first["aiBotsBlocked"] or []))
+            c.true("宣告層抓到 robots.txt 擋的 bot",
+                   "PerplexityBot" in first["aiBotsDisallowedByRobots"])
+            c.eq("AI 爬蟲實測有結論", severity_of(first, "site.ai_crawlers_live"), "issue")
+            c.eq("其餘頁面的實測欄位是 None", (second["aiBotsBlocked"], third["aiBotsBlocked"]),
+                 (None, None))
+            c.eq("找到 sitemap", first["sitemapUrl"], f"{base}/sitemap.xml")
+            c.eq("頁面標題", first["title"], "Fixture 測試站")
+            c.eq("頁面語言", first["htmlLang"], "zh-Hant")
+            c.eq("csr.html 判為 JavaScript 空殼",
+                 (third["likelyJsShell"], severity_of(third, "content.static_main")),
+                 (True, "issue"))
+            c.eq("關掉渲染比對", severity_of(first, "content.render_gap"), "not_measured")
+            c.eq("每列都帶稽核時間", [bool(r["auditedAt"]) for r in rows], [True, True, True])
+            c.eq("結論不含中日韓文字",
+                 [f["message"] for r in rows for f in r["findings"] if CJK_RE.search(f["message"])],
+                 [])
+
+        # --- 不能稽核的網址:各自回報,不中斷整批 ---
+        proc, rows = run_cli([f"{base}/file.pdf", f"{base}/gone.html", f"{base}/moved",
+                              f"{base}/escape", f"{base}/big5.html",
+                              "--no-ai-check", "--no-render", *local])
+        c.eq("混合批次執行成功", proc.returncode, 0)
+        c.eq("每個網址一列", [r["url"] for r in rows],
+             [f"{base}/{p}" for p in ("file.pdf", "gone.html", "moved", "escape", "big5.html")])
+        if len(rows) == 5:
+            pdf, gone, moved, escape, big5 = rows
+            c.true("PDF 回報不是 HTML", pdf["error"] and "not an HTML page" in pdf["error"])
+            c.eq("PDF 沒有結論", pdf["findings"], [])
+            c.true("404 回報狀態碼", gone["error"] and "404" in gone["error"])
+            c.eq("404 的狀態碼攤平", gone["httpStatus"], 404)
+            c.eq("轉址後的頁面照常稽核", moved["error"], None)
+            c.true("最終網址是轉址目標", (moved["finalUrl"] or "").endswith("/index.html"))
+            c.eq("轉址次數", moved["redirectCount"], 1)
+            c.eq("一次轉址只是資訊", severity_of(moved, "http.status"), "info")
+            c.eq("canonical 以最終網址判斷", moved["canonicalStatus"], "missing")
+            c.true("轉址到內部位址被擋下",
+                   escape["error"] and "non-public" in escape["error"])
+            c.eq("被擋下的網址沒有結論", escape["findings"], [])
+            c.eq("沒宣告在標頭的 Big5 編碼讀得出標題", big5["title"], "台北市室內裝修")
+            c.eq("沒要求實測時標為未量測",
+                 severity_of(moved, "site.ai_crawlers_live"), "not_measured")
+            c.eq("錯誤訊息是英文",
+                 [r["error"] for r in rows if r["error"] and CJK_RE.search(r["error"])], [])
+
+        # --- sitemap 裡有不能稽核的頁面 ---
+        proc, rows = run_cli([f"{base}/index.html", "--max-pages", "5", "--no-ai-check",
+                              "--no-render", *local])
+        c.eq("sitemap 含 PDF 時照樣跑完", (proc.returncode, len(rows)), (0, 4))
+        if len(rows) == 4:
+            c.eq("別的主機的網址沒有被稽核",
+                 [r["url"] for r in rows if "other.example" in r["url"]], [])
+            c.true("PDF 那一列是錯誤", rows[3]["error"] and rows[3]["url"].endswith("/file.pdf"))
+
+        # --- 沒有放行時,本機位址在輸入階段就被拒絕 ---
+        proc, rows = run_cli([f"{base}/index.html", "--no-ai-check", "--no-render"])
+        c.eq("拒絕本機位址:結束碼 2、沒有輸出", (proc.returncode, rows), (2, []))
+        c.true("錯誤訊息說明原因", "not a public hostname" in proc.stderr)
+        c.false("錯誤訊息不是 traceback", "Traceback" in proc.stderr)
+        proc, rows = run_cli(["--max-pages", "99", "https://example.com/"])
+        c.eq("超出範圍的參數:結束碼 2", (proc.returncode, rows), (2, []))
+        c.true("點名欄位", "maxPagesPerSite" in proc.stderr)
+
+        if "--with-render" in sys.argv:
+            # --- 渲染比對(需要 Chromium) ---
+            proc, rows = run_cli([f"{base}/csr.html", "--no-ai-check", *local])
+            c.eq("渲染比對執行成功", (proc.returncode, len(rows)), (0, 1))
+            if rows:
+                c.true("量到渲染落差", rows[0]["sentenceCoverage"] is not None
+                       and rows[0]["sentenceCoverage"] < 1.0)
+                c.true("渲染落差有結論",
+                       severity_of(rows[0], "content.render_gap") in ("issue", "warning"))
+            probe = ROOT / "skills" / "aeo-technical-audit" / "scripts" / "render_probe.py"
+
+            def render(*flags, path="csr.html", timeout="15"):
+                out = subprocess.run(["uv", "run", "--script", str(probe), f"{base}/{path}",
+                                      "--timeout", timeout, *flags],
+                                     capture_output=True, text=True, timeout=300)
+                text = json.loads(out.stdout)["main_text"] if out.returncode == 0 else None
+                return out.returncode, text
+
+            guarded = ("--public-only", "--allow-host", "127.0.0.1")
+            c.true("預設不檢查位址(skill 的行為不變)", render()[1])
+            c.eq("--public-only 擋下本機位址,不回傳渲染結果", render("--public-only"), (3, None))
+            c.true("--allow-host 放行指定主機", render(*guarded)[1])
+            # 頁面上的 JavaScript 把瀏覽器導向內部位址:導覽被擋下,瀏覽器停在空白頁。
+            # 拿空白頁去比會量出假的渲染落差,所以整份結果丟掉。
+            c.eq("JavaScript 把主文件導向內部位址時丟棄結果",
+                 render(*guarded, path="js-escape.html", timeout="8"), (3, None))
+            # 伺服器端轉址由瀏覽器自己跟,攔不住請求,但整份結果要丟掉。
+            c.eq("主文件被轉到內部位址時丟棄結果",
+                 render(*guarded, path="escape", timeout="5"), (3, None))
+    finally:
+        srv.shutdown()
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
     ("sitemap 取頁", check_sitemap),
     ("英文結論", check_findings),
+    ("請求前的位址檢查", check_netguard),
+    ("渲染探測的包裝", check_extras),
+    ("執行流程", check_runner),
 ]
 
 

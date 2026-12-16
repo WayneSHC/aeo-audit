@@ -39,7 +39,7 @@ _LABEL = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
 _MAX_HOST_CHARS = 253
 
 
-def _as_ip(host: str):
+def as_ip(host: str):
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -61,7 +61,7 @@ def wire_host(host: str) -> str:
     under the 2008 rules, the German sharp s being the usual example; anyone with
     such a domain can enter its punycode form, which passes through unchanged.
     """
-    if _as_ip(host) is not None:          # an address literal, IPv6 included
+    if as_ip(host) is not None:          # an address literal, IPv6 included
         return host.lower()
     try:
         ascii_host = host.encode("idna").decode("ascii").lower()
@@ -69,7 +69,7 @@ def wire_host(host: str) -> str:
         raise ValueError(f"Not a valid hostname: {host!r}.") from None
     if ascii_host.endswith("."):
         ascii_host = ascii_host[:-1]
-    if _as_ip(ascii_host) is not None:    # full-width digits fold into an address
+    if as_ip(ascii_host) is not None:    # full-width digits fold into an address
         return ascii_host
     labels = ascii_host.split(".")
     if len(ascii_host) > _MAX_HOST_CHARS or not all(_LABEL.match(label) for label in labels):
@@ -83,7 +83,7 @@ def is_public_host(host: str) -> bool:
     This judges the name only. What the name resolves to, and where a redirect
     leads, is checked at request time by `netguard`.
     """
-    ip = _as_ip(host)
+    ip = as_ip(host)
     if ip is not None:
         return ip.is_global and not ip.is_multicast
     if host == "localhost" or host.endswith(_PRIVATE_SUFFIXES):

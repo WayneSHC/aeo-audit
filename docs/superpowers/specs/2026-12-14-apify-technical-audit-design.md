@@ -66,6 +66,7 @@ apify/
       sitemap.py            sitemap 探索與解析（標準函式庫）
       findings.py           量測結果 → 英文結論與輸出列
       actor_extras.py       渲染探測（不經 uv，直接用當前直譯器）
+      netguard.py           每次請求前檢查目標是不是公開位址
       runner.py             每個網站的執行流程，也是不需要 Apify 的 CLI
 ```
 
@@ -85,7 +86,8 @@ apify/
 | `timeoutSecs` | 整數 | 25 | 5 到 60 |
 
 網址沒寫協定時補 `https://`。只接受 http 和 https。`localhost`、`.local`、`.internal`
-和私有、迴環、link-local 的 IP 位址一律拒絕（測試用環境變數 `AEO_ACTOR_ALLOW_PRIVATE=1` 放行）。
+和私有、迴環、link-local 的 IP 位址一律拒絕。本機測試用 `AEO_ACTOR_ALLOW_HOSTS`（逗號分隔的主機名稱）
+逐一放行，不提供整個關掉檢查的開關。
 
 ### 流程（每個起始網址）
 
@@ -146,8 +148,11 @@ apify/
 ## 限制與已知風險
 
 - 每頁會被抓兩次（`audit()` 一次、頁面 SEO 一次），另加每站一次 `robots.txt` 和 sitemap。
-- 私有位址的阻擋分兩層：輸入的主機名稱先轉成實際送出的形式再檢查；每次請求（含每一次轉址）
-  送出前再查 DNS 解析結果。沒有把連線釘在查過的 IP 上，DNS rebinding 仍擋不住。
+- 私有位址的阻擋分三層：輸入的主機名稱先轉成實際送出的形式再檢查；每次 HTTP 請求（含每一次轉址、
+  `audit.py` 自己發的請求）送出前再查 DNS 解析結果；Chromium 渲染時攔下每條請求鏈的第一個請求
+  （`render_probe.py` 新增的 `--public-only`，預設關閉）。
+- 擋不住的有三種：沒有把連線釘在查過的 IP 上，DNS rebinding 仍可繞過；瀏覽器裡的伺服器端轉址
+  由瀏覽器自己跟，請求會送出，但主文件被帶走時整份渲染結果丟棄；頁面開的 WebSocket 不經過攔截。
 - Dockerfile 在本機只做語法檢查；實際建置由 Apify 在上架時執行。
 - Apify 的資料中心 IP 可能被目標站的 CDN 另眼相看，實測結果會和住宅 IP 不同。README 要寫明。
 
