@@ -490,10 +490,350 @@ def check_sitemap(c: Checker) -> None:
          ("https://a.com/sitemap.xml", [], 1))
 
 
+# --------------------------------------------------------------------------
+# 量測結果 → 英文結論
+# --------------------------------------------------------------------------
+
+def make_bot(ua, purpose="retrieval", impact="high", allowed=True, code="ok", **extra):
+    """照 audit.py 的輸出形狀造一筆 bot。reason 故意留中文,用來驗證它不會漏進英文結論。"""
+    live = {"status": 200, "bytes": 9000, "blocked": False, "reason": "ok",
+            "reason_code": "ok", "samples": 3, "blocked_samples": 0, "consistent": True}
+    if code in ("http_block", "challenge_page", "differential_status", "differential_size",
+                "network_error"):
+        live.update(status=403, blocked=True, blocked_samples=3,
+                    reason="差別待遇:瀏覽器 UA 得 200,此 bot 得 403", reason_code=code)
+    elif code == "intermittent":
+        live.update(blocked=None, blocked_samples=1, consistent=False,
+                    reason="間歇性阻擋:3 次中 1 次被擋", reason_code=code)
+    elif code == "server_error":
+        live.update(status=503, blocked=None, reason="server-error(無法判定,建議重測)",
+                    reason_code=code)
+    elif code in ("skipped", "declared_disallowed"):
+        live = {"status": None, "blocked": None, "reason": code, "reason_code": code}
+    return {"ua": ua, "vendor": "Vendor", "purpose": purpose, "impact": impact,
+            "note": "中文說明", "declared_allowed": allowed, "basis": "robots.txt",
+            "live": live, **extra}
+
+
+def make_raw(bots=None, **over):
+    raw = {
+        "tool": "aeo-technical-audit", "schema_version": 1,
+        "audited_at": "2026-12-14T10:00:00+08:00",
+        "target": {"url": PAGE_URL, "origin": "https://shop.example",
+                   "final_status": 200, "html_bytes": 9000},
+        "bot_list_reviewed": "2026-12-05",
+        "robots_txt": {"url": "https://shop.example/robots.txt", "status": 200, "error": None},
+        "robots_txt_present": True,
+        "bots": bots if bots is not None else [
+            make_bot("OAI-SearchBot"), make_bot("PerplexityBot"),
+            make_bot("DuckAssistBot", impact="low"),
+            make_bot("GPTBot", purpose="training", impact="none")],
+        "probe_confirmations": 3,
+        "static_content": {"main_chars": 3200, "sentence_count": 40, "state": "ok",
+                           "note": "靜態主內容 3200 個字元,爬蟲讀得到。",
+                           "likely_js_shell": False, "js_app_signals": [], "script_count": 2,
+                           "thresholds": {"empty": 200, "thin": 500}},
+        "structured_data": {"entity_count": 2, "types": ["Organization", "Product"],
+                            "has_organization": True, "has_faqpage": False,
+                            "organization_has_id": True, "same_as": ["https://x.example/shop"],
+                            "same_as_count": 1, "faq_answers_not_in_visible_text": [],
+                            "parse_errors": []},
+        "render_gap": {"measured": True, "static_main_chars": 3200, "rendered_main_chars": 3300,
+                       "static_to_rendered_ratio": 0.9697, "rendered_sentence_count": 40,
+                       "sentences_missing_from_static": 1, "sentence_coverage": 0.975,
+                       "missing_samples": ["Only after JavaScript."]},
+        "core_web_vitals": {"available": False, "reason": "未設定 CRUX_API_KEY,已跳過。"},
+    }
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(raw.get(key), dict):
+            raw[key] = {**raw[key], **value}
+        else:
+            raw[key] = value
+    return raw
+
+
+SITEMAP_OK = {"sitemap_url": "https://shop.example/sitemap.xml", "source": "robots.txt",
+              "status": 200, "url_count": 120, "pages": []}
+CJK_RE = __import__("re").compile("[⺀-鿿豈-﫿＀-￯]")
+FORBIDDEN = ("guarantee", "compliant", "compliance", "certified", "ranking boost")
+
+
+def check_findings(c: Checker) -> None:
+    import json
+
+    m = load("findings")
+    onpage = load("onpage")
+    healthy_facts = analyze(onpage, FULL_PAGE)
+
+    def row(raw=None, facts="default", sitemap_info=SITEMAP_OK, entry=True, render=True, ai=True):
+        return m.build_row(PAGE_URL, raw if raw is not None else make_raw(),
+                           healthy_facts if facts == "default" else facts, sitemap_info,
+                           is_site_entry=entry, render_requested=render, ai_check_requested=ai)
+
+    def sev(r, check):
+        hits = [f for f in r["findings"] if f["check"] == check]
+        return hits[0]["severity"] if len(hits) == 1 else f"{len(hits)} 筆"
+
+    def find(r, check):
+        return next(f for f in r["findings"] if f["check"] == check)
+
+    def facts_for(html, **kw):
+        return analyze(onpage, html, **kw)
+
+    # --- 健康的頁面 ---
+    r = row()
+    c.eq("健康頁面沒有 issue", r["issueCount"], 0)
+    c.eq("健康頁面沒有 warning", r["warningCount"], 0)
+    c.eq("每個檢查代號各出現一次", sorted(f["check"] for f in r["findings"]),
+         sorted(m.PAGE_CHECKS + m.SITE_CHECKS))
+    c.eq("每筆結論的欄位", {tuple(sorted(f)) for f in r["findings"]},
+         {("check", "evidence", "message", "severity")})
+    c.true("嚴重度只有五種", {f["severity"] for f in r["findings"]} <= set(m.SEVERITIES))
+    c.eq("嚴重度的值", m.SEVERITIES, ("issue", "warning", "info", "not_measured", "pass"))
+    c.eq("攤平欄位", (r["url"], r["finalUrl"], r["httpStatus"], r["indexable"], r["title"],
+                      r["titleLength"], r["canonicalStatus"], r["h1Count"], r["htmlLang"],
+                      r["mainContentChars"], r["staticContentState"], r["likelyJsShell"],
+                      r["sentenceCoverage"], r["jsonLdTypes"], r["isSiteEntry"], r["error"]),
+         (PAGE_URL, PAGE_URL, 200, True, "Blue Widgets", 12, "self", 1, "en",
+          3200, "ok", False, 0.975, ["Organization", "Product"], True, None))
+    c.eq("實測沒被擋時是空陣列,不是 None", r["aiBotsBlocked"], [])
+    c.eq("稽核時間照抄", r["auditedAt"], "2026-12-14T10:00:00+08:00")
+    c.eq("可以序列化成 JSON", json.loads(json.dumps(r))["title"], "Blue Widgets")
+    c.eq("沒有綜合分數", [k for k in r if "score" in k.lower()], [])
+
+    # --- 收錄 ---
+    noindex = facts_for(page('<title>T</title><meta name="robots" content="noindex">'))
+    r = row(facts=noindex)
+    c.eq("noindex 是 issue", sev(r, "indexing.robots_meta"), "issue")
+    c.eq("noindex 的頁面不可收錄", r["indexable"], False)
+    c.true("說明 noindex 來自哪裡", "meta robots" in find(r, "indexing.robots_meta")["message"])
+    for label, head, want in [
+            ("canonical 指向別頁", '<link rel="canonical" href="/other">', "issue"),
+            ("canonical 互相衝突",
+             '<link rel="canonical" href="/a"><link rel="canonical" href="/b">', "issue"),
+            ("沒有 canonical", "", "warning")]:
+        c.eq(label, sev(row(facts=facts_for(page("<title>T</title>" + head))),
+                        "indexing.canonical"), want)
+
+    # --- 頁面標籤 ---
+    bare = row(facts=facts_for(page("", "<p>x</p>", lang="")))
+    c.eq("沒有標題是 issue", sev(bare, "onpage.title"), "issue")
+    for check in ("onpage.meta_description", "onpage.h1", "onpage.lang", "onpage.viewport"):
+        c.eq(f"缺 {check} 是 warning", sev(bare, check), "warning")
+    c.eq("沒有 hreflang 只是資訊", sev(bare, "onpage.hreflang"), "info")
+    dup = row(facts=facts_for(page("<title>A</title><title>B</title>", "<h1>a</h1><h1>b</h1>")))
+    c.eq("兩個標題是 warning", sev(dup, "onpage.title"), "warning")
+    c.eq("兩個 h1 是 warning", sev(dup, "onpage.h1"), "warning")
+    c.eq("hreflang 缺自我參照是 warning",
+         sev(row(facts=facts_for(page(
+             '<title>T</title><link rel="alternate" hreflang="de" href="/de/">'))),
+             "onpage.hreflang"), "warning")
+    c.eq("長度只報數字,不下判斷", sev(row(facts=facts_for(page(
+        "<title>" + "x" * 300 + "</title>"))), "onpage.title"), "pass")
+    c.eq("Open Graph 與圖片 alt 只是資訊",
+         (sev(row(), "onpage.open_graph"), sev(row(), "onpage.images_alt")), ("info", "info"))
+
+    # --- 轉址 ---
+    one = facts_for(FULL_PAGE, redirect_chain=["http://shop.example/widgets/blue"])
+    two = facts_for(FULL_PAGE, redirect_chain=["http://a.example/", "https://a.example/"])
+    c.eq("一次轉址只是資訊", sev(row(facts=one), "http.status"), "info")
+    c.eq("連續轉址是 warning", sev(row(facts=two), "http.status"), "warning")
+    c.eq("轉址次數攤平", row(facts=two)["redirectCount"], 2)
+    c.eq("非 200 是 issue", sev(row(facts=facts_for(FULL_PAGE, status=206)), "http.status"),
+         "issue")
+
+    # --- 靜態主內容 ---
+    shell = make_raw(static_content={"main_chars": 0, "state": "empty", "likely_js_shell": True,
+                                     "js_app_signals": ["empty-mount:#root"], "script_count": 3})
+    r = row(shell)
+    c.eq("JavaScript 空殼是 issue", sev(r, "content.static_main"), "issue")
+    c.true("說明原因是 JavaScript", "JavaScript" in find(r, "content.static_main")["message"])
+    short = make_raw(static_content={"main_chars": 156, "state": "empty",
+                                     "likely_js_shell": False, "script_count": 0})
+    r = row(short)
+    c.eq("本來就短的靜態頁不是 issue", sev(r, "content.static_main"), "warning")
+    c.false("短頁面不建議改用伺服器端渲染",
+            "rendering" in find(r, "content.static_main")["message"].lower())
+    c.eq("內容偏少是 warning",
+         sev(row(make_raw(static_content={"main_chars": 350, "state": "thin"})),
+             "content.static_main"), "warning")
+
+    # --- 渲染落差 ---
+    for coverage, want in [(0.4, "issue"), (0.49, "issue"), (0.5, "warning"), (0.8, "warning"),
+                           (0.9, "pass"), (0.95, "pass"), (None, "info")]:
+        c.eq(f"句子涵蓋率 {coverage}",
+             sev(row(make_raw(render_gap={"sentence_coverage": coverage})), "content.render_gap"),
+             want)
+    c.eq("門檻常數", (m.RENDER_ISSUE_BELOW, m.RENDER_WARNING_BELOW), (0.5, 0.9))
+    off = row(make_raw(render_gap={"measured": False, "reason": "使用者以 --skip-render 跳過"}),
+              render=False)
+    c.eq("關掉渲染比對時標為未量測", sev(off, "content.render_gap"), "not_measured")
+    c.eq("未量測時涵蓋率是 None", off["sentenceCoverage"], None)
+    failed = row(make_raw(render_gap={"measured": False, "reason": "Chromium did not start"}))
+    c.eq("渲染失敗時標為未量測", sev(failed, "content.render_gap"), "not_measured")
+    c.true("渲染失敗的原因放在證據裡",
+           "Chromium did not start" in json.dumps(find(failed, "content.render_gap")["evidence"]))
+
+    # --- 結構化資料 ---
+    broken = make_raw(structured_data={"parse_errors": [{"block": 0, "error": "invalid JSON"}]})
+    c.eq("JSON-LD 語法錯誤是 issue", sev(row(broken), "structured_data.jsonld"), "issue")
+    c.eq("語法錯誤數攤平", row(broken)["jsonLdErrors"], 1)
+    c.eq("沒有 JSON-LD 只是資訊",
+         sev(row(make_raw(structured_data={"entity_count": 0, "types": [],
+                                           "has_organization": False})),
+             "structured_data.jsonld"), "info")
+    faq = make_raw(structured_data={"has_faqpage": True, "faq_answers_not_in_visible_text": [
+        {"question": "Q?", "answer_head": "A"}]})
+    c.eq("FAQ 答案不在可見內容是 warning", sev(row(faq), "structured_data.faq_visible"), "warning")
+    c.eq("FAQ 都對得上",
+         sev(row(make_raw(structured_data={"has_faqpage": True})), "structured_data.faq_visible"),
+         "pass")
+
+    # --- robots.txt 宣告 ---
+    def declared(*bots):
+        return sev(row(make_raw(bots=list(bots))), "robots.declared")
+
+    c.eq("高影響的檢索型 bot 被 robots.txt 擋是 issue",
+         declared(make_bot("OAI-SearchBot", allowed=False, code="declared_disallowed")), "issue")
+    c.eq("中影響也是 issue",
+         declared(make_bot("X", impact="medium", allowed=False, code="declared_disallowed")),
+         "issue")
+    c.eq("低影響是 warning",
+         declared(make_bot("DuckAssistBot", impact="low", allowed=False,
+                           code="declared_disallowed")), "warning")
+    c.eq("只擋訓練用 bot 不是問題",
+         declared(make_bot("GPTBot", purpose="training", impact="none", allowed=False,
+                           code="declared_disallowed"), make_bot("OAI-SearchBot")), "info")
+    r = row(make_raw(bots=[make_bot("OAI-SearchBot", allowed=False, code="declared_disallowed"),
+                           make_bot("GPTBot", purpose="training", impact="none")]))
+    c.eq("被 robots.txt 擋的 bot 攤平", r["aiBotsDisallowedByRobots"], ["OAI-SearchBot"])
+    c.true("結論點名被擋的 bot", "OAI-SearchBot" in find(r, "robots.declared")["message"])
+    none = row(make_raw(robots_txt_present=False,
+                        robots_txt={"url": "https://shop.example/robots.txt", "status": 404,
+                                    "error": None}))
+    c.eq("沒有 robots.txt 時宣告層通過", sev(none, "robots.declared"), "pass")
+    c.eq("robots.txt 回 404 只是資訊", sev(none, "site.robots_txt"), "info")
+    c.eq("robots.txt 回 503 是 warning",
+         sev(row(make_raw(robots_txt_present=False,
+                          robots_txt={"url": "u", "status": 503, "error": None})),
+             "site.robots_txt"), "warning")
+    c.eq("robots.txt 連不上是 warning",
+         sev(row(make_raw(robots_txt_present=False,
+                          robots_txt={"url": "u", "status": None, "error": "timeout"})),
+             "site.robots_txt"), "warning")
+
+    # --- AI 爬蟲實測 ---
+    def live(*bots, **kw):
+        return row(make_raw(bots=list(bots)), **kw)
+
+    r = live(make_bot("OAI-SearchBot", code="http_block"), make_bot("PerplexityBot"))
+    c.eq("高影響的檢索型 bot 實測被擋是 issue", sev(r, "site.ai_crawlers_live"), "issue")
+    c.eq("被擋的 bot 攤平", r["aiBotsBlocked"], ["OAI-SearchBot"])
+    c.true("結論寫出狀態碼", "403" in find(r, "site.ai_crawlers_live")["message"])
+    r = live(make_bot("GPTBot", purpose="training", impact="none", code="http_block"),
+             make_bot("OAI-SearchBot"))
+    c.eq("只有訓練用 bot 實測被擋不升級成 issue", sev(r, "site.ai_crawlers_live"), "info")
+    c.eq("訓練用 bot 被擋仍列在攤平欄位", r["aiBotsBlocked"], ["GPTBot"])
+    c.eq("低影響的檢索型 bot 被擋是 warning",
+         sev(live(make_bot("DuckAssistBot", impact="low", code="differential_size")),
+             "site.ai_crawlers_live"), "warning")
+    r = live(make_bot("Amazonbot", code="intermittent"), make_bot("OAI-SearchBot"))
+    c.eq("間歇性阻擋是 warning", sev(r, "site.ai_crawlers_live"), "warning")
+    c.eq("間歇性阻擋攤平", (r["aiBotsIntermittent"], r["aiBotsBlocked"]), (["Amazonbot"], []))
+    entry = find(r, "site.ai_crawlers_live")["evidence"]["intermittent"][0]
+    c.eq("間歇性阻擋的證據帶 k/N", (entry["blocked_samples"], entry["samples"]), (1, 3))
+    c.true("結論寫出 k/N", "1 of 3" in find(r, "site.ai_crawlers_live")["message"])
+    r = live(make_bot("A", code="skipped"), make_bot("B", code="skipped"))
+    c.eq("全部跳過時標為未量測", sev(r, "site.ai_crawlers_live"), "not_measured")
+    c.eq("未量測時攤平欄位是 None", r["aiBotsBlocked"], None)
+    r = live(make_bot("OAI-SearchBot", code="http_block"), ai=False)
+    c.eq("沒要求實測時標為未量測", sev(r, "site.ai_crawlers_live"), "not_measured")
+    r = live(make_bot("PerplexityBot", allowed=False, code="declared_disallowed"),
+             make_bot("OAI-SearchBot"))
+    c.eq("宣告已擋而沒實測的 bot 不算實測被擋", sev(r, "site.ai_crawlers_live"), "pass")
+    c.eq("沒實測的 bot 列在證據裡",
+         find(r, "site.ai_crawlers_live")["evidence"]["not_tested"], ["PerplexityBot"])
+    c.eq("無法判定的 bot 只是資訊",
+         sev(live(make_bot("OAI-SearchBot", code="server_error")), "site.ai_crawlers_live"),
+         "info")
+
+    # --- sitemap ---
+    c.eq("有 sitemap", sev(row(), "site.sitemap"), "pass")
+    c.eq("sitemap 網址攤平", row()["sitemapUrl"], "https://shop.example/sitemap.xml")
+    missing = {"sitemap_url": None, "source": "default", "status": 404, "url_count": 0,
+               "pages": []}
+    c.eq("找不到 sitemap 是 warning", sev(row(sitemap_info=missing), "site.sitemap"), "warning")
+    c.eq("沒查 sitemap 時標為未量測", sev(row(sitemap_info=None), "site.sitemap"), "not_measured")
+
+    # --- 不是網站第一頁的列:沒有網站層級的結論 ---
+    r = row(make_raw(bots=[make_bot("OAI-SearchBot", code="skipped")]), entry=False)
+    c.eq("非第一頁沒有 site.* 結論", [f["check"] for f in r["findings"]
+                                       if f["check"].startswith("site.")], [])
+    c.eq("非第一頁的頁面層級檢查仍完整", sorted(f["check"] for f in r["findings"]),
+         sorted(m.PAGE_CHECKS))
+    c.eq("非第一頁的網站層級攤平欄位是 None",
+         (r["aiBotsBlocked"], r["aiBotsIntermittent"], r["sitemapUrl"], r["isSiteEntry"]),
+         (None, None, None, False))
+
+    # --- 沒有頁面量測結果時不能中斷 ---
+    r = row(facts=None)
+    c.eq("沒有頁面量測時該類檢查標為未量測", sev(r, "onpage.title"), "not_measured")
+    c.eq("沒有頁面量測時 indexable 是 None", r["indexable"], None)
+    c.eq("沒有頁面量測時狀態碼取自稽核結果", r["httpStatus"], 200)
+
+    # --- 排序與計數 ---
+    r = row(shell, facts=facts_for(page("", "<p>x</p>", lang="")))
+    order = [m.SEVERITIES.index(f["severity"]) for f in r["findings"]]
+    c.eq("結論依嚴重度排序,issue 在前", order, sorted(order))
+    c.eq("issueCount 等於 issue 筆數",
+         r["issueCount"], sum(f["severity"] == "issue" for f in r["findings"]))
+    c.eq("warningCount 等於 warning 筆數",
+         r["warningCount"], sum(f["severity"] == "warning" for f in r["findings"]))
+
+    # --- 文字:全英文、不含禁用字眼 ---
+    worst_bots = [make_bot("OAI-SearchBot", code="http_block"),
+                  make_bot("PerplexityBot", code="challenge_page"),
+                  make_bot("Perplexity-User", code="differential_status"),
+                  make_bot("DuckAssistBot", impact="low", code="differential_size"),
+                  make_bot("Bingbot", code="network_error"),
+                  make_bot("Amazonbot", code="intermittent"),
+                  make_bot("Claude-User", code="server_error"),
+                  make_bot("ChatGPT-User", impact="medium", allowed=False, code="ok",
+                           robots_txt="may_ignore"),
+                  make_bot("Applebot", allowed=False, code="declared_disallowed",
+                           declared_via="Googlebot"),
+                  make_bot("GPTBot", purpose="training", impact="none", allowed=False,
+                           code="declared_disallowed"),
+                  make_bot("CCBot", purpose="training", impact="none", allowed=None,
+                           code="ok", basis="parse-error: 壞掉")]
+    rows = [row(), bare, dup, row(shell), row(short), row(broken), row(faq), none, off, failed,
+            row(make_raw(bots=worst_bots), facts=noindex, sitemap_info=missing),
+            row(make_raw(bots=worst_bots), facts=two, entry=False),
+            row(facts=None, sitemap_info=None, ai=False, render=False)]
+    messages = [f["message"] for r in rows for f in r["findings"]]
+    c.true("蒐集到夠多訊息", len(messages) > 150)
+    c.eq("訊息不含中日韓文字", [t for t in messages if CJK_RE.search(t)], [])
+    c.eq("訊息不含禁用字眼",
+         [t for t in messages if any(w in t.lower() for w in FORBIDDEN)], [])
+    c.eq("訊息都以句點結尾、不是空字串",
+         [t for t in messages if not t.strip() or not t.rstrip().endswith(".")], [])
+    c.eq("訊息沒有殘留的格式化痕跡",
+         [t for t in messages if "None" in t or "{" in t or "  " in t], [])
+
+    # --- 失敗列 ---
+    e = m.error_row(PAGE_URL, "The page returned HTTP 404.", http_status=404)
+    c.eq("失敗列", (e["url"], e["error"], e["findings"], e["issueCount"], e["warningCount"],
+                    e["httpStatus"]),
+         (PAGE_URL, "The page returned HTTP 404.", [], None, None, 404))
+    c.eq("失敗列與一般列的欄位相同", list(e), list(row()))
+    c.eq("沒給狀態碼時是 None", m.error_row(PAGE_URL, "x")["httpStatus"], None)
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
     ("sitemap 取頁", check_sitemap),
+    ("英文結論", check_findings),
 ]
 
 

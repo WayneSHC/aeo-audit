@@ -110,7 +110,7 @@ apify/
 
 | 檢查 | `issue` | `warning` |
 | :--- | :--- | :--- |
-| `http.status` | 不是 200 | 有轉址 |
+| `http.status` | 不是 200 | 連續兩次以上的轉址（一次轉址是 `info`） |
 | `indexing.robots_meta` | `noindex`（meta 或 `X-Robots-Tag`） | — |
 | `indexing.canonical` | 指向別的網址；多個且互相衝突 | 沒有 |
 | `onpage.title` | 沒有 | 多個 |
@@ -120,7 +120,7 @@ apify/
 | `onpage.hreflang` | — | 有宣告但缺自我參照 |
 | `onpage.viewport` | — | 沒有 |
 | `onpage.open_graph`、`onpage.images_alt` | — | —（`info`） |
-| `content.static_main` | `empty` 或疑似 JS 空殼 | `thin` |
+| `content.static_main` | 疑似 JS 空殼 | `empty` 或 `thin` 但沒有 JavaScript 證據 |
 | `content.render_gap` | 句子涵蓋率低於 0.5 | 低於 0.9 |
 | `structured_data.jsonld` | JSON-LD 語法錯誤 | — |
 | `structured_data.faq_visible` | — | FAQ 答案不在可見內容裡 |
@@ -146,7 +146,8 @@ apify/
 ## 限制與已知風險
 
 - 每頁會被抓兩次（`audit()` 一次、頁面 SEO 一次），另加每站一次 `robots.txt` 和 sitemap。
-- 私有位址的阻擋只看輸入的主機名稱，不解析 DNS，也不檢查轉址後的目標。
+- 私有位址的阻擋分兩層：輸入的主機名稱先轉成實際送出的形式再檢查；每次請求（含每一次轉址）
+  送出前再查 DNS 解析結果。沒有把連線釘在查過的 IP 上，DNS rebinding 仍擋不住。
 - Dockerfile 在本機只做語法檢查；實際建置由 Apify 在上架時執行。
 - Apify 的資料中心 IP 可能被目標站的 CDN 另眼相看，實測結果會和住宅 IP 不同。README 要寫明。
 
