@@ -345,9 +345,155 @@ def check_onpage(c: Checker) -> None:
                          "<title>Real</title>", "<h1>Real</h1>"))["h1"], ["Real"])
 
 
+# --------------------------------------------------------------------------
+# sitemap 取頁
+# --------------------------------------------------------------------------
+
+def urlset(*locs: str) -> bytes:
+    body = "".join(f"<url><loc>{u}</loc><lastmod>2026-01-01</lastmod></url>" for u in locs)
+    return (f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}</urlset>').encode()
+
+
+def sitemap_index(*locs: str) -> bytes:
+    body = "".join(f"<sitemap><loc>{u}</loc></sitemap>" for u in locs)
+    return (f'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}'
+            f"</sitemapindex>").encode()
+
+
+class FakeFetch:
+    """記下被抓過的網址,用來驗證「不該抓的沒有抓」。"""
+
+    def __init__(self, routes: dict) -> None:
+        self.routes = routes
+        self.calls: list[str] = []
+
+    def __call__(self, url: str):
+        self.calls.append(url)
+        return self.routes.get(url, (404, b"not found"))
+
+
+def check_sitemap(c: Checker) -> None:
+    import gzip
+
+    m = load("sitemap")
+    origin = "https://a.com"
+
+    # --- robots.txt 裡的 Sitemap 行 ---
+    robots = ("User-agent: *\nDisallow: /private\n"
+              "Sitemap: https://a.com/sitemap.xml\n"
+              "  sitemap:https://a.com/news.xml  \n"
+              "# Sitemap: https://a.com/commented.xml\n"
+              "Sitemap: ftp://a.com/x.xml\nSitemap:\n")
+    c.eq("讀出 Sitemap 行(大小寫不拘、略過註解與非 http)",
+         m.sitemaps_from_robots(robots),
+         ["https://a.com/sitemap.xml", "https://a.com/news.xml"])
+    c.eq("沒有 robots.txt", m.sitemaps_from_robots(None), [])
+    c.eq("robots.txt 沒寫 Sitemap", m.sitemaps_from_robots("User-agent: *\nAllow: /\n"), [])
+
+    # --- 解析 ---
+    kind, locs = m.parse_sitemap(urlset("https://a.com/1", "https://a.com/2?x=1&amp;y=2",
+                                        " https://a.com/3\n").decode())
+    c.eq("urlset", kind, "urlset")
+    c.eq("loc 反跳脫並去掉空白", locs,
+         ["https://a.com/1", "https://a.com/2?x=1&y=2", "https://a.com/3"])
+    c.eq("sitemap index", m.parse_sitemap(sitemap_index("https://a.com/s1.xml").decode()),
+         ("index", ["https://a.com/s1.xml"]))
+    c.eq("CDATA 包住的 loc",
+         m.parse_sitemap("<urlset><url><loc><![CDATA[https://a.com/c?a=1&b=2]]></loc></url></urlset>"),
+         ("urlset", ["https://a.com/c?a=1&b=2"]))
+    c.eq("圖片 sitemap 的 image:loc 不是頁面",
+         m.parse_sitemap("<urlset><url><loc>https://a.com/p</loc>"
+                         "<image:image><image:loc>https://a.com/p.png</image:loc></image:image>"
+                         "</url></urlset>"), ("urlset", ["https://a.com/p"]))
+    c.eq("不是 sitemap 的內容", m.parse_sitemap("<html><body>404</body></html>"), ("unknown", []))
+    c.eq("空字串", m.parse_sitemap(""), ("unknown", []))
+
+    # --- 解壓縮與大小上限 ---
+    c.eq("一般內容照原樣解碼", m.decode_body(b"<urlset></urlset>"), "<urlset></urlset>")
+    c.eq("gzip 內容可解", m.decode_body(gzip.compress(urlset("https://a.com/z"))),
+         urlset("https://a.com/z").decode())
+    bomb = gzip.compress(b"\x00" * 12_000_000)
+    c.true("測試用的壓縮炸彈夠小", len(bomb) < 100_000)
+    c.true("解壓不超過預設上限", len(m.decode_body(bomb)) <= m.MAX_BYTES)
+    c.eq("解壓遵守指定的上限", len(m.decode_body(bomb, limit=1000)), 1000)
+    c.eq("未壓縮的內容也遵守上限", len(m.decode_body(b"x" * 5000, limit=1000)), 1000)
+    c.eq("壞掉的 gzip 不丟例外", m.decode_body(b"\x1f\x8b\x08garbage"), "")
+    c.eq("非 UTF-8 的位元組不丟例外", "a" in m.decode_body(b"a\xff\xfeb"), True)
+    c.eq("上限常數", (m.MAX_BYTES, m.MAX_CHILD_SITEMAPS), (5_000_000, 3))
+
+    # --- 探索:robots.txt 有寫 ---
+    f = FakeFetch({"https://a.com/sitemap.xml": (200, urlset(
+        "https://a.com/", "https://a.com/about", "https://other.com/x",
+        "https://a.com/about", "https://A.com/contact", "mailto:x@a.com", "/relative"))})
+    r = m.discover_pages(f, origin, "Sitemap: https://a.com/sitemap.xml\n", limit=2)
+    c.eq("用 robots.txt 指的 sitemap", (r["sitemap_url"], r["source"], r["status"]),
+         ("https://a.com/sitemap.xml", "robots.txt", 200))
+    c.eq("只回 limit 個", r["pages"], ["https://a.com/", "https://a.com/about"])
+    c.eq("url_count 是同主機、去重複後的總數", r["url_count"], 3)
+    c.eq("robots.txt 有寫時不去猜預設位置", f.calls, ["https://a.com/sitemap.xml"])
+
+    # --- 探索:robots.txt 沒寫,改試預設位置 ---
+    f = FakeFetch({"https://a.com/sitemap.xml": (200, urlset("https://a.com/p1"))})
+    r = m.discover_pages(f, origin, None, limit=10)
+    c.eq("預設位置", (r["sitemap_url"], r["source"], r["pages"]),
+         ("https://a.com/sitemap.xml", "default", ["https://a.com/p1"]))
+    f = FakeFetch({})
+    r = m.discover_pages(f, origin, "User-agent: *\n", limit=10)
+    c.eq("找不到 sitemap", (r["sitemap_url"], r["source"], r["status"], r["url_count"], r["pages"]),
+         (None, "default", 404, 0, []))
+    r = m.discover_pages(lambda url: (None, b""), origin, None, limit=10)
+    c.eq("連線失敗不丟例外", (r["sitemap_url"], r["status"], r["pages"]), (None, None, []))
+    r = m.discover_pages(FakeFetch({"https://a.com/sitemap.xml": (200, b"<html>soft 404</html>")}),
+                         origin, None, limit=10)
+    c.eq("回 200 但不是 sitemap 視為找不到", (r["sitemap_url"], r["pages"]), (None, []))
+
+    # --- 探索:sitemap index ---
+    children = [f"https://a.com/s{i}.xml" for i in range(1, 5)]
+    routes = {"https://a.com/sitemap.xml": (200, sitemap_index(*children))}
+    for i, child in enumerate(children, 1):
+        routes[child] = (200, urlset(f"https://a.com/c{i}a", f"https://a.com/c{i}b"))
+    f = FakeFetch(routes)
+    r = m.discover_pages(f, origin, None, limit=50)
+    c.eq("index 只抓前 3 個子 sitemap,依序",
+         f.calls, ["https://a.com/sitemap.xml"] + children[:3])
+    c.eq("子 sitemap 的頁面依序合併", r["pages"],
+         ["https://a.com/c1a", "https://a.com/c1b", "https://a.com/c2a",
+          "https://a.com/c2b", "https://a.com/c3a", "https://a.com/c3b"])
+    f = FakeFetch(routes)
+    r = m.discover_pages(f, origin, None, limit=2)
+    c.eq("已經夠了就不再抓下一個子 sitemap", f.calls, ["https://a.com/sitemap.xml", children[0]])
+    c.eq("夠了就停", r["pages"], ["https://a.com/c1a", "https://a.com/c1b"])
+    routes2 = dict(routes)
+    routes2[children[0]] = (200, sitemap_index("https://a.com/deep.xml"))
+    f = FakeFetch(routes2)
+    r = m.discover_pages(f, origin, None, limit=50)
+    c.false("子 sitemap 又是 index 時不再往下追", "https://a.com/deep.xml" in f.calls)
+    c.eq("略過壞掉的子 sitemap,其餘照用", r["pages"],
+         ["https://a.com/c2a", "https://a.com/c2b", "https://a.com/c3a", "https://a.com/c3b"])
+
+    # --- 探索:robots.txt 列了多個,第一個壞了用第二個 ---
+    f = FakeFetch({"https://a.com/b.xml": (200, urlset("https://a.com/from-b"))})
+    r = m.discover_pages(f, origin, "Sitemap: https://a.com/a.xml\nSitemap: https://a.com/b.xml\n",
+                         limit=5)
+    c.eq("第一個壞了改用第二個", (r["sitemap_url"], r["pages"]),
+         ("https://a.com/b.xml", ["https://a.com/from-b"]))
+    many = "".join(f"Sitemap: https://a.com/m{i}.xml\n" for i in range(10))
+    f = FakeFetch({})
+    m.discover_pages(f, origin, many, limit=5)
+    c.eq("最多試 3 個候選", len(f.calls), 3)
+
+    # --- limit 為 0(只查單頁)時仍回報找不找得到 sitemap,但不列頁面 ---
+    f = FakeFetch({"https://a.com/sitemap.xml": (200, urlset("https://a.com/p1"))})
+    r = m.discover_pages(f, origin, None, limit=0)
+    c.eq("limit 0 不列頁面", (r["sitemap_url"], r["pages"], r["url_count"]),
+         ("https://a.com/sitemap.xml", [], 1))
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
+    ("sitemap 取頁", check_sitemap),
 ]
 
 
