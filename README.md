@@ -142,7 +142,7 @@ claude plugin details aeo-audit
 它檢查 AI 爬蟲可達性和 JSON-LD,不比對 JavaScript 渲染前後的頁面,也不量 Core Web Vitals。
 
 可見度量測也有一個 Agensi 版,付費:
-[AI Answer Share-of-Voice Sampler](https://agensi.io/skills/ai-answer-share-of-voice-sampler)。
+[AI Answer Share-of-Voice Sampler](https://agensi.io/skills/ai-answer-share-of-voice-sampler-chatgpt-brand-visibility)。
 它透過 Agensi 的工具問 ChatGPT 和 Perplexity,不用自備 API key,
 工具呼叫的費用另外從你的 Agensi 餘額扣。它不含 Gemini,也沒有一頁摘要和兩輪比較。
 完整的兩個 skill 請照上面的步驟從這個 repo 安裝。

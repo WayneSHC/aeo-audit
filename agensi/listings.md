@@ -329,10 +329,13 @@ Audit https://mysite.com to see if AI bots are blocked.
 
 ## Listing B:AI Answer Share-of-Voice Sampler(US$9.99,已上架)
 
-2026-12-11 送審,同一天審核通過上架:https://www.agensi.io/skills/ai-answer-share-of-voice-sampler
+2026-12-11 送審,同一天審核通過上架。2026-12-16 改了名稱,網址跟著名稱變,舊網址會轉到新網址:
+https://www.agensi.io/skills/ai-answer-share-of-voice-sampler-chatgpt-brand-visibility
 
 這一節是逐欄文案,欄位照 Listing A 排;英文區塊直接貼,中文是說明。2026-12-11 上架後,和公開頁內嵌的 listing 資料逐欄對過:
 除了平台在標籤最前面加的分類標籤 `marketing`,每一欄都和這裡一字不差。
+2026-12-16 在後台改了名稱、Summary、標籤和 Use cases,這裡已跟著改,這四欄改完又和公開頁的資料對過一次。
+原本的名稱裡沒有 visibility、brand、ChatGPT 這幾個字,改名是為了讓市集搜尋找得到。套件裡的標題(SKILL.md 和 build.py 的 title)維持短名稱。
 套件用 `python3 agensi/build.py` 產生 `dist/agensi/ai-answer-sov-sampler.zip`。改了 SKILL.md 或腳本,要重新組裝、上傳新版,再回頭對一次這裡的說法。
 在後台改了文案,這裡要跟著改。
 
@@ -340,7 +343,7 @@ Audit https://mysite.com to see if AI bots are blocked.
 
 | 欄位 | 內容 |
 |---|---|
-| 名稱 | AI Answer Share-of-Voice Sampler |
+| 名稱 | AI Answer Share-of-Voice Sampler: ChatGPT Brand Visibility(58 字元,表單上限 60) |
 | skill name | `ai-answer-sov-sampler` |
 | 價格 | US$9.99 一次性(表單的價格框標示只收整數,9.99 照樣存進去、送審也過了) |
 | 分類 | Marketing & SEO |
@@ -352,7 +355,7 @@ Audit https://mysite.com to see if AI bots are blocked.
 ### Summary
 
 ```
-How often do ChatGPT and Perplexity cite your brand, and who do they cite instead? Repeated samples, spread shown, no API keys.
+Measure your AI visibility: how often ChatGPT and Perplexity cite and mention your brand, and who they cite instead. Share of voice from repeated samples, spread shown, no API keys.
 ```
 
 ### What it does
@@ -531,10 +534,11 @@ These results are a proxy measurement and a single-point-in-time snapshot. AI an
 ### Tags
 
 順序照重要性排:Listing A 存了 14 個標籤,公開頁只顯示前 8 個,而且平台加的類別標籤排在最前面。
-上架後存的是 10 個:平台在最前面加了分類標籤 `marketing`,後面 9 個和下面一樣。
+現在存的是 13 個:平台在最前面加了分類標籤 `marketing`,後面 12 個和下面一樣。最後 3 個是 2026-12-16 加的;
+後台新增的標籤接在既有標籤後面,所以它們不在公開頁顯示的前 8 個裡,只進搜尋。
 
 ```
-share-of-voice, ai-visibility, chatgpt, perplexity, aeo, geo, brand-monitoring, llm-citations, seo
+share-of-voice, ai-visibility, chatgpt, perplexity, aeo, geo, brand-monitoring, llm-citations, seo, ai-search, brand-mentions, competitor-analysis
 ```
 
 ### Requires 與權限
@@ -578,17 +582,19 @@ One per sample: questions × engines × samples. A typical run is 20 × 2 × 3 =
 ### Use cases
 
 後台「Tags, Categories, Usecases」那一區(預設收起),一行一格,共 4 格。公開頁不顯示。
+2026-12-16 換成下面這 4 句,第 3 句沒變。
 
 ```
-Measure how often ChatGPT and Perplexity cite or mention a brand for the questions its customers ask
-See which competitors, media and forums AI answers cite instead of a brand
+Measure AI visibility: how often ChatGPT and Perplexity cite or mention a brand for customer questions
+Get share of voice against competitors: which brands, media and forums AI answers cite instead
 Catch wrong or outdated prices and plans in AI answers, with the page they came from
-Compare AI visibility between runs, with sample counts and spread to separate change from noise
+Track AI visibility and brand mentions between runs, with spread to separate change from noise
 ```
 
 ### 不是我們寫的欄位
 
 平台自己產生的欄位,2026-12-11 從公開頁內嵌的 listing 資料讀回來:best_for 是下面這段,usage_example 是空的。
+2026-12-16 改名後再讀一次,兩個都沒變。
 
 ```
 Samples customer questions repeatedly in ChatGPT and Perplexity; reports citation/mention rates, spread, and cited domains.
