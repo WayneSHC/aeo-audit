@@ -165,7 +165,7 @@ It checks AI crawler access and JSON-LD, but doesn't compare JavaScript-rendered
 pages or measure Core Web Vitals.
 
 A paid Agensi edition of the visibility measurement is also available:
-[AI Answer Share-of-Voice Sampler](https://agensi.io/skills/ai-answer-share-of-voice-sampler).
+[AI Answer Share-of-Voice Sampler](https://agensi.io/skills/ai-answer-share-of-voice-sampler-chatgpt-brand-visibility).
 It asks ChatGPT and Perplexity through Agensi's tools, so it needs no API key of your own;
 each tool call is charged to your Agensi balance on top of the price. It doesn't cover Gemini
 and has no one-page summary or two-run comparison. For both full skills, install from this
