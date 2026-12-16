@@ -2,13 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 把 `aeo-technical-audit` 包成可上架 Apify 的 Actor：多網址輸入、每頁一列英文結論、補上基本頁面 SEO 檢查、按 `page-audited` 事件計費。
+**Goal:** 把 `aeo-technical-audit` 包成可上架 Apify 的 Actor：多網址輸入、每頁一列英文結論、補上基本頁面 SEO 檢查、按 `page-audited` 與 `ai-crawler-check` 兩個事件計費。
 
 **Architecture:** 平鋪的純 Python 模組放在 `apify/technical-audit/src/`，量測仍由 skill 的 `audit.py` 負責；Actor 只加頁面 SEO 量測、sitemap 取頁、英文結論對照。Apify SDK 只出現在 `main.py`。`apify/build.py` 把 Actor 目錄和 skill 的腳本組裝到 `dist/apify/technical-audit/`。
 
 **Tech Stack:** Python 3.11+、httpx、protego、beautifulsoup4、Playwright（沿用 `render_probe.py`）、Apify SDK for Python。測試只用標準函式庫，沿用 repo 的 `Checker` 寫法。
 
 **Spec:** `docs/superpowers/specs/2026-12-14-apify-technical-audit-design.md`
+
+> 執行中的變更（細節見 spec 的「計費」與「限制與已知風險」）：計費改為兩個事件；本機放行由 `--allow-private` 改為逐一點名的 `--allow-host`；執行流程與計費規則放在 `src/actor_run.py`，`main.py` 只負責接上 SDK；另外新增 `netguard.py` 與 `egress_proxy.py`。
 
 ## Global Constraints
 
@@ -146,15 +148,15 @@ Consumes Task 2–5 的函式、`audit.audit(url, timeout, skip_render, skip_pro
 Produces
 `actor_extras.Extras(render_script: Path)`，方法 `run_render_probe(url, timeout) -> dict`、`fetch_crux(url, api_key, timeout) -> dict`（回傳形狀同 `audit_extras`，訊息英文）；
 `runner.audit_site(start_url: str, cfg: dict) -> Iterator[tuple[dict, dict | None]]`（列、原始稽核結果）；
-CLI `runner.py URL [URL ...] [--max-pages N] [--no-ai-check] [--confirm N] [--no-render] [--timeout S] [--allow-private]`，每列一行 JSON 印到 stdout。檔頭帶 uv script 相依宣告（httpx、protego、beautifulsoup4）。
+CLI `runner.py URL [URL ...] [--max-pages N] [--no-ai-check] [--confirm N] [--no-render] [--timeout S] [--allow-host 127.0.0.1]`，每列一行 JSON 印到 stdout。檔頭帶 uv script 相依宣告（httpx、protego、beautifulsoup4）。
 頁面 SEO 的 HTML 最多讀 5 MB；`Content-Type` 不是 HTML 時該頁輸出 `error_row`。
 
 - [ ] Step 1：寫整合測試：自帶 handler（沿用 `tests/fixtures/`，另外動態回 `/sitemap.xml`、`/robots.txt` 含 `Sitemap:`、`/file.pdf` 回 `application/pdf`、`/moved` 轉址到 `/index.html`），以
-  `uv run --script runner.py <base>/index.html --max-pages 3 --confirm 1 --no-render --allow-private` 執行：
+  `uv run --script runner.py <base>/index.html --max-pages 3 --confirm 1 --no-render --allow-host 127.0.0.1` 執行：
   輸出 3 列；第 1 列 `isSiteEntry True` 且有 `site.ai_crawlers_live`，其餘兩列沒有 `site.*`；第 1 列 `aiBotsBlocked` 含 `Perplexity-User`；
   起始網址給 `/file.pdf` → 1 列、`error` 有值；
   起始網址給 `/moved` → `finalUrl` 以 `/index.html` 結尾、`redirectCount == 1`；
-  不給 `--allow-private` → 結束碼 2，stderr 是英文錯誤。
+  不給 `--allow-host 127.0.0.1` → 結束碼 2，stderr 是英文錯誤。
 - [ ] Step 2–4：同上（這一步的測試要能綁本機連接埠）。
 - [ ] Step 5：Commit `feat(apify): Actor 執行流程與不需 Apify 的 CLI`
 
@@ -176,6 +178,6 @@ Produces `apify/build.py`：`build(out_dir: Path) -> list[str]`（回傳相對�
 - [ ] Step 2：Run。Expected：FAIL。
 - [ ] Step 3：實作全部檔案；CI 加 `python3 tests/test_apify_actor.py`。
 - [ ] Step 4：Run `python3 tests/test_apify_actor.py`，再跑全部既有測試。Expected：全部通過。
-- [ ] Step 5：本機端到端：`python3 apify/build.py -o <tmp>`，在 `<tmp>` 以 `uv run --with apify --with httpx --with protego --with beautifulsoup4 python src/main.py` 執行，環境變數 `ACTOR_TEST_PAY_PER_EVENT=true`、`AEO_ACTOR_ALLOW_PRIVATE=1`，輸入指向本機 fixture 伺服器、`maxPagesPerSite: 2`、`renderCheck: false`、`probeConfirmations: 1`。Expected：資料集 2 列、`raw-0000` 與 `raw-0001` 存在、charging log 有 2 筆 `page-audited`。
+- [ ] Step 5：本機端到端：`python3 apify/build.py -o <tmp>`，在 `<tmp>` 以 `uv run --with apify --with httpx --with protego --with beautifulsoup4 python src/main.py` 執行，環境變數 `ACTOR_TEST_PAY_PER_EVENT=true`、`AEO_ACTOR_ALLOW_HOSTS=127.0.0.1`，輸入指向本機 fixture 伺服器、`maxPagesPerSite: 2`、`renderCheck: false`、`probeConfirmations: 1`。Expected：資料集 2 列、`raw-0000` 與 `raw-0001` 存在、charging log 有 2 筆 `page-audited` 與 1 筆 `ai-crawler-check`。
 - [ ] Step 6：`docker build --check apify/technical-audit`（只做語法檢查；Docker 沒在跑就記為未驗證）。
 - [ ] Step 7：Commit `feat(apify): Actor 進入點、設定檔與組裝腳本`

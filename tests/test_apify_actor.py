@@ -10,14 +10,24 @@ Actor 把 aeo-technical-audit 的量測包成按次計費的服務,另外補上�
 
 from __future__ import annotations
 
+import asyncio
+import collections
+import contextlib
+import hashlib
 import http.client
 import importlib
+import importlib.util
+import io
 import json
+import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import types
+from decimal import Decimal
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -1388,6 +1398,505 @@ def check_runner(c: Checker) -> None:
         srv.shutdown()
 
 
+# --------------------------------------------------------------------------
+# 計費與執行控制(假的 Actor,不需要 Apify SDK)
+# --------------------------------------------------------------------------
+
+class FakeManager:
+    """Apify ChargingManager 的替身。
+
+    hide_prices 模擬本機測試模式:SDK 算得出每個事件還能扣幾次,但價目表是空的。
+    """
+
+    def __init__(self, prices=None, limit=None, ppe=True, hide_prices=False) -> None:
+        self.prices = {k: Decimal(str(v)) for k, v in (prices or {}).items()}
+        self.limit = None if limit is None else Decimal(str(limit))
+        self.ppe = ppe
+        self.hide_prices = hide_prices
+        self.counts: collections.Counter = collections.Counter()
+
+    def calculate_total_charged_amount(self) -> Decimal:
+        return sum((self.prices.get(e, Decimal(0)) * n for e, n in self.counts.items()),
+                   Decimal(0))
+
+    def calculate_max_event_charge_count_within_limit(self, event: str):
+        price = self.prices.get(event)
+        if not self.ppe or not price or self.limit is None:
+            return None
+        return max(0, int((self.limit - self.calculate_total_charged_amount()) // price))
+
+    def get_pricing_info(self):
+        return types.SimpleNamespace(
+            is_pay_per_event=self.ppe,
+            max_total_charge_usd=self.limit if self.limit is not None else Decimal("inf"),
+            per_event_prices={} if self.hide_prices else dict(self.prices))
+
+
+class FakeActor:
+    """記下 Actor 被叫了什麼。refuse_push_after:第幾次計費輸出之後平台開始拒收。"""
+
+    def __init__(self, manager: FakeManager, refuse_push_after: int | None = None) -> None:
+        self.manager = manager
+        self.refuse_push_after = refuse_push_after
+        self.pushed: list[tuple[dict, str | None]] = []
+        self.values: dict = {}
+        self.charges: list[str] = []
+        self.status: list[str] = []
+        self.failed: str | None = None
+
+    def get_charging_manager(self) -> FakeManager:
+        return self.manager
+
+    async def push_data(self, data, *, charged_event_name=None):
+        # 和 SDK 一樣:平台內建的「每筆資料」事件有定價時,每一筆輸出都會一起扣。
+        m = self.manager
+        charged = sum(1 for _, name in self.pushed if name)
+        item_price = m.prices.get(ITEM_EVENT, Decimal(0)) if m.ppe else Decimal(0)
+        if charged_event_name and m.ppe:
+            need = m.prices.get(charged_event_name, Decimal(0)) + item_price
+            short = (m.limit is not None and need
+                     and m.limit - m.calculate_total_charged_amount() < need)
+            if short or (self.refuse_push_after is not None
+                         and charged >= self.refuse_push_after):
+                return types.SimpleNamespace(charged_count=0, event_charge_limit_reached=True)
+            m.counts[charged_event_name] += 1
+        if item_price:
+            m.counts[ITEM_EVENT] += 1
+        self.pushed.append((data, charged_event_name))
+        return types.SimpleNamespace(charged_count=1 if charged_event_name and m.ppe else 0,
+                                     event_charge_limit_reached=False)
+
+    async def charge(self, event_name, *, count=1):
+        self.manager.counts[event_name] += count
+        self.charges.append(event_name)
+        return types.SimpleNamespace(charged_count=count, event_charge_limit_reached=False)
+
+    async def set_value(self, key, value, **_kw):
+        self.values[key] = value
+
+    async def set_status_message(self, message, **_kw):
+        self.status.append(message)
+
+    async def fail(self, *, status_message=None, **_kw):
+        self.failed = status_message
+
+
+class FakeSite:
+    """runner.audit_site 的替身:每個起始網址照劇本吐出幾頁("ok" 或 "error")。"""
+
+    def __init__(self, script: dict) -> None:
+        self.script = script
+        self.started: list[str] = []
+        self.audits: list[str] = []      # 真的做了稽核(有成本)的頁面
+        self.probes: dict[str, bool] = {}
+        self.closed: list[str] = []
+        self.cfgs: list[dict] = []
+
+    def __call__(self, url, cfg, *, can_probe=None):
+        self.started.append(url)
+        self.cfgs.append(cfg)
+        try:
+            probe = bool(cfg["check_ai_crawlers"]) and (can_probe is None or bool(can_probe()))
+            self.probes[url] = probe
+            for i, kind in enumerate(self.script[url]):
+                page_url = url if i == 0 else f"{url}p{i}"
+                row = {"url": page_url, "error": None, "isSiteEntry": i == 0, "rawAuditKey": None}
+                if kind == "crash":
+                    raise RuntimeError("boom")
+                if kind == "error":
+                    row["error"] = "The page returned HTTP 404."
+                    yield row, None
+                    continue
+                self.audits.append(page_url)
+                live = "ok" if (probe and i == 0) else "skipped"
+                yield row, make_raw(bots=[make_bot("OAI-SearchBot", code=live)])
+        finally:
+            self.closed.append(url)
+
+
+A_URL, B_URL = "https://a.example/", "https://b.example/"
+PRICES = {"page-audited": "0.01", "ai-crawler-check": "0.05"}
+ITEM_EVENT = "apify-default-dataset-item"
+
+
+def check_actor_run(c: Checker) -> None:
+    m = load("actor_run")
+    c.eq("事件名稱", (m.PAGE_EVENT, m.SITE_EVENT), ("page-audited", "ai-crawler-check"))
+
+    def run(actor, raw_input, site, **kw):
+        return asyncio.run(m.run(actor, raw_input, audit_site=site, **kw))
+
+    # --- 花費上限還容得下哪些事件 ---
+    c.true("不是按事件計費:一律可以", m.affords(FakeManager(PRICES, 0, ppe=False), ["page-audited"]))
+    c.true("沒有上限:一律可以",
+           m.affords(FakeManager(PRICES), ["page-audited", "ai-crawler-check"]))
+    c.true("單一事件:夠", m.affords(FakeManager(PRICES, "0.02"), ["page-audited"]))
+    c.false("單一事件:不夠", m.affords(FakeManager(PRICES, "0.005"), ["page-audited"]))
+    c.true("兩個事件一起:剛好夠",
+           m.affords(FakeManager(PRICES, "0.06"), ["page-audited", "ai-crawler-check"]))
+    c.false("兩個事件一起:各自夠但加起來不夠",
+            m.affords(FakeManager(PRICES, "0.055"), ["page-audited", "ai-crawler-check"]))
+    c.true("沒定價的事件不佔額度",
+           m.affords(FakeManager({"page-audited": "0.01"}, "0.01"),
+                     ["page-audited", "ai-crawler-check"]))
+    flat = {"page-audited": 1, "ai-crawler-check": 1}
+    c.true("查不到單價時保守估計:每個都還能扣兩次才算夠",
+           m.affords(FakeManager(flat, 2, hide_prices=True), ["page-audited", "ai-crawler-check"]))
+    c.false("查不到單價時保守估計:各只剩一次就不算夠",
+            m.affords(FakeManager(flat, 1, hide_prices=True), ["page-audited", "ai-crawler-check"]))
+
+    # --- 有沒有真的發出 AI 爬蟲實測 ---
+    c.true("有實測結果", m.probe_ran(make_raw()))
+    c.true("被擋也算有實測", m.probe_ran(make_raw(bots=[make_bot("GPTBot", code="http_block")])))
+    c.false("全部跳過", m.probe_ran(make_raw(bots=[make_bot("GPTBot", code="skipped")])))
+    c.false("全部被 robots.txt 擋而沒實測",
+            m.probe_ran(make_raw(bots=[make_bot("GPTBot", code="declared_disallowed")])))
+    c.false("沒有 bot", m.probe_ran(make_raw(bots=[])))
+
+    # --- 本機測試用的放行名單 ---
+    env = {"AEO_ACTOR_ALLOW_HOSTS": " 127.0.0.1, Dev.Test ,,"}
+    c.eq("本機:讀環境變數", m.allow_hosts_from_env(env, at_home=False),
+         frozenset({"127.0.0.1", "dev.test"}))
+    c.eq("在 Apify 平台上一律忽略", m.allow_hosts_from_env(env, at_home=True), frozenset())
+    c.eq("沒設定", m.allow_hosts_from_env({}, at_home=False), frozenset())
+
+    # --- 一般情況:沒有花費上限 ---
+    site = FakeSite({A_URL: ["ok", "error"], B_URL: ["ok", "ok"]})
+    actor = FakeActor(FakeManager(PRICES))
+    summary = run(actor, {"urls": [A_URL, B_URL], "maxPagesPerSite": 2}, site)
+    c.eq("摘要", summary, {"audited": 3, "failed": 1, "stopped_at_limit": False})
+    c.eq("輸出順序與計費事件", [(row["url"], event) for row, event in actor.pushed],
+         [(A_URL, "page-audited"), (A_URL + "p1", None),
+          (B_URL, "page-audited"), (B_URL + "p1", "page-audited")])
+    c.eq("原始稽核結果存進 key-value store", sorted(actor.values),
+         ["raw-0000", "raw-0001", "raw-0002"])
+    c.eq("列上的 rawAuditKey 指向它", [row["rawAuditKey"] for row, _ in actor.pushed],
+         ["raw-0000", None, "raw-0001", "raw-0002"])
+    c.eq("存的是完整的原始結果", actor.values["raw-0000"]["tool"], "aeo-technical-audit")
+    c.eq("每個網站的實測計費一次", actor.charges, ["ai-crawler-check", "ai-crawler-check"])
+    c.eq("錯誤列不計費", actor.manager.counts["page-audited"], 3)
+    c.eq("每個網站的產生器都收掉", site.closed, [A_URL, B_URL])
+    c.eq("沒有標成失敗", actor.failed, None)
+    c.true("結束訊息報頁數", actor.status and "3" in actor.status[-1])
+    c.false("結束訊息是英文", any(CJK_RE.search(msg) for msg in actor.status))
+    c.eq("設定值傳給稽核流程", (site.cfgs[0]["max_pages_per_site"], site.cfgs[0]["allow_hosts"]),
+         (2, frozenset()))
+
+    # --- 不做 AI 爬蟲實測就不收那一筆 ---
+    site = FakeSite({A_URL: ["ok"]})
+    actor = FakeActor(FakeManager(PRICES))
+    run(actor, {"urls": [A_URL], "checkAiCrawlers": False}, site)
+    c.eq("沒做實測:不計 ai-crawler-check", (actor.charges, len(actor.pushed)), ([], 1))
+
+    # --- 花費上限:做完付得起的就停,不做付不起的工作 ---
+    site = FakeSite({A_URL: ["ok", "ok", "ok"], B_URL: ["ok"]})
+    actor = FakeActor(FakeManager(PRICES, "0.07"))
+    summary = run(actor, {"urls": [A_URL, B_URL], "maxPagesPerSite": 3}, site)
+    c.eq("到上限就停", summary, {"audited": 2, "failed": 0, "stopped_at_limit": True})
+    c.eq("付不起的頁面沒有被稽核", site.audits, [A_URL, A_URL + "p1"])
+    c.eq("下一個網站沒有開始", site.started, [A_URL])
+    c.true("沒有超收", actor.manager.calculate_total_charged_amount() <= Decimal("0.07"))
+    c.eq("中途停下時產生器也收掉", site.closed, [A_URL])
+    c.true("結束訊息說明是花費上限", actor.status and "spending limit" in actor.status[-1])
+
+    # --- 上限不夠付實測:跳過實測,頁面照做 ---
+    site = FakeSite({A_URL: ["ok", "ok", "ok"], B_URL: ["ok"]})
+    actor = FakeActor(FakeManager(PRICES, "0.03"))
+    summary = run(actor, {"urls": [A_URL, B_URL], "maxPagesPerSite": 3}, site)
+    c.eq("付不起實測就不做實測", (site.probes[A_URL], actor.charges), (False, []))
+    c.eq("頁面照做到上限", summary, {"audited": 3, "failed": 0, "stopped_at_limit": True})
+
+    # --- 一開始就沒有額度 ---
+    site = FakeSite({A_URL: ["ok"]})
+    actor = FakeActor(FakeManager(PRICES, "0.005"))
+    summary = run(actor, {"urls": [A_URL]}, site)
+    c.eq("沒額度:什麼都不做", (summary, site.started, actor.pushed),
+         ({"audited": 0, "failed": 0, "stopped_at_limit": True}, [], []))
+
+    # --- 平台內建的每筆資料費用有定價時,事前估算要一起算,不做白工 ---
+    site = FakeSite({A_URL: ["ok", "ok", "ok"]})
+    actor = FakeActor(FakeManager({**PRICES, ITEM_EVENT: "0.01"}, "0.03"))
+    summary = run(actor, {"urls": [A_URL], "maxPagesPerSite": 3}, site)
+    c.eq("每筆資料的費用算進去之後只夠一頁", summary,
+         {"audited": 1, "failed": 0, "stopped_at_limit": True})
+    c.eq("沒有稽核付不起的那一頁", site.audits, [A_URL])
+    c.eq("實測也因為付不起而跳過", (site.probes[A_URL], actor.charges), (False, []))
+    c.true("沒有超收(含每筆資料的費用)",
+           actor.manager.calculate_total_charged_amount() <= Decimal("0.03"))
+
+    # --- 事前估算過了,平台仍拒收 ---
+    site = FakeSite({A_URL: ["ok", "ok", "ok"]})
+    actor = FakeActor(FakeManager(PRICES), refuse_push_after=1)
+    summary = run(actor, {"urls": [A_URL], "maxPagesPerSite": 3}, site)
+    c.eq("平台拒收就停", summary, {"audited": 1, "failed": 0, "stopped_at_limit": True})
+    c.eq("被拒收之後沒有再做下一頁", site.audits, [A_URL, A_URL + "p1"])
+
+    # --- 一個網站的流程意外出錯:記一列錯誤,下一個網站照做 ---
+    site = FakeSite({A_URL: ["ok", "crash"], B_URL: ["ok"]})
+    actor = FakeActor(FakeManager(PRICES))
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        summary = run(actor, {"urls": [A_URL, B_URL], "maxPagesPerSite": 2}, site)
+    c.true("例外的來龍去脈寫進記錄", "RuntimeError: boom" in log.getvalue())
+    c.eq("出錯的網站不中斷整批", summary, {"audited": 2, "failed": 1, "stopped_at_limit": False})
+    c.eq("出錯那一列不計費", [(row["url"], event) for row, event in actor.pushed],
+         [(A_URL, "page-audited"), (A_URL, None), (B_URL, "page-audited")])
+    crashed = actor.pushed[1][0]
+    c.true("錯誤列說明原因而且是英文",
+           crashed["error"] and "RuntimeError" in crashed["error"]
+           and not CJK_RE.search(crashed["error"]))
+    c.eq("錯誤列的欄位和一般列一致", set(crashed), set(load("findings").ROW_KEYS))
+
+    # --- 不是按事件計費(例如擁有者自己執行) ---
+    site = FakeSite({A_URL: ["ok", "ok"]})
+    actor = FakeActor(FakeManager(ppe=False))
+    summary = run(actor, {"urls": [A_URL], "maxPagesPerSite": 2}, site)
+    c.eq("不計費時全部照做", summary, {"audited": 2, "failed": 0, "stopped_at_limit": False})
+
+    # --- 輸入不合法 ---
+    site = FakeSite({})
+    actor = FakeActor(FakeManager(PRICES))
+    summary = run(actor, {"urls": [], "maxPagesPerSite": 2}, site)
+    c.eq("輸入不合法:不執行", (summary, site.started, actor.pushed), (None, [], []))
+    c.true("標成失敗並點名欄位", actor.failed and "urls" in actor.failed)
+    actor = FakeActor(FakeManager(PRICES))
+    run(actor, {"urls": ["http://127.0.0.1:8000/"]}, FakeSite({}))
+    c.true("本機位址預設被拒", actor.failed and "not a public hostname" in actor.failed)
+    site = FakeSite({"http://127.0.0.1:8000/": ["ok"]})
+    actor = FakeActor(FakeManager(PRICES))
+    summary = run(actor, {"urls": ["http://127.0.0.1:8000/"]}, site,
+                  allow_hosts=frozenset({"127.0.0.1"}))
+    c.eq("放行名單讓本機位址通過,並傳給稽核流程",
+         (summary and summary["audited"], site.cfgs and site.cfgs[0]["allow_hosts"]),
+         (1, frozenset({"127.0.0.1"})))
+
+
+# --------------------------------------------------------------------------
+# 組裝成可以上傳到 Apify 的資料夾
+# --------------------------------------------------------------------------
+
+def load_build():
+    spec = importlib.util.spec_from_file_location("apify_build", ROOT / "apify" / "build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tree_digest(root: Path, files: list[str]) -> list[str]:
+    return [hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files]
+
+
+def run_built_actor(out: Path, actor_input: dict, **env_extra):
+    """在組裝好的資料夾裡用真的 Apify SDK 跑一次 main.py(本機儲存、計費測試模式)。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = Path(tmp)
+        store = storage / "key_value_stores" / "default"
+        store.mkdir(parents=True)
+        (store / "INPUT.json").write_text(json.dumps(actor_input), encoding="utf-8")
+        env = {**os.environ, "ACTOR_TEST_PAY_PER_EVENT": "true",
+               "AEO_ACTOR_ALLOW_HOSTS": "127.0.0.1",
+               "APIFY_LOCAL_STORAGE_DIR": str(storage), "CRAWLEE_STORAGE_DIR": str(storage),
+               **env_extra}
+        proc = subprocess.run(
+            ["uv", "run", "--quiet", "--with-requirements", str(out / "requirements.txt"),
+             "python", "src/main.py"],
+            cwd=out, env=env, capture_output=True, text=True, timeout=900)
+
+        def items(name: str) -> list[dict]:
+            folder = storage / "datasets" / name
+            return [json.loads(f.read_text(encoding="utf-8"))
+                    for f in sorted(folder.glob("[0-9]*.json"))] if folder.is_dir() else []
+
+        raws = {f.name: json.loads(f.read_text(encoding="utf-8"))
+                for f in store.glob("raw-[0-9][0-9][0-9][0-9]")}
+        events = collections.Counter(e["event_name"] for e in items("charging-log"))
+        return proc, items("default"), raws, events
+
+
+def check_apify_run(c: Checker, out: Path, base: str) -> None:
+    """--with-apify:計費那一段是對著替身測的,這裡確認真的 SDK 也照著走。"""
+    quick = {"renderCheck": False, "probeConfirmations": 1}
+
+    proc, rows, raws, events = run_built_actor(
+        out, {"urls": [f"{base}/index.html"], "maxPagesPerSite": 2, **quick})
+    c.eq("SDK:執行成功、輸出 2 列", (proc.returncode, len(rows)), (0, 2))
+    if proc.returncode != 0:
+        c.true("stderr:" + proc.stderr[-600:], False)
+    c.eq("SDK:原始結果存進 key-value store", sorted(raws), ["raw-0000", "raw-0001"])
+    c.eq("SDK:列上的 rawAuditKey", [r["rawAuditKey"] for r in rows], ["raw-0000", "raw-0001"])
+    c.true("SDK:原始結果是完整的稽核 JSON", all("bots" in raw for raw in raws.values()))
+    c.eq("SDK:每頁計一次、每站的實測計一次",
+         (events["page-audited"], events["ai-crawler-check"]), (2, 1))
+    c.false("SDK:輸出列是英文", any(CJK_RE.search(f["message"]) for r in rows
+                                 for f in r["findings"]))
+
+    # 計費測試模式下每個事件 1 美元(含平台內建的每筆資料事件),上限 2 美元只夠一頁。
+    proc, rows, raws, events = run_built_actor(
+        out, {"urls": [f"{base}/index.html"], "maxPagesPerSite": 3, **quick},
+        ACTOR_MAX_TOTAL_CHARGE_USD="2")
+    c.eq("SDK:花費上限只夠一頁時輸出 1 列", (proc.returncode, len(rows)), (0, 1))
+    c.eq("SDK:付不起的實測沒有做也沒有收", (events["ai-crawler-check"], events["page-audited"]),
+         (0, 1))
+    if rows:
+        live = next(f for f in rows[0]["findings"] if f["check"] == "site.ai_crawlers_live")
+        c.eq("SDK:實測標為未量測並說明是花費上限",
+             (live["severity"], "spending limit" in live["message"]), ("not_measured", True))
+    c.true("SDK:結束訊息說明停在花費上限", "spending limit" in proc.stderr + proc.stdout)
+
+    proc, rows, raws, events = run_built_actor(
+        out, {"urls": [f"{base}/no-such-page.html"], **quick})
+    c.eq("SDK:抓不到的頁面輸出一列錯誤", (proc.returncode, [bool(r["error"]) for r in rows]),
+         (0, [True]))
+    c.eq("SDK:錯誤列不計費", (events["page-audited"], events["ai-crawler-check"], raws),
+         (0, 0, {}))
+
+    proc, rows, raws, events = run_built_actor(out, {"urls": []})
+    c.eq("SDK:輸入不合法時以失敗結束、沒有輸出", (proc.returncode != 0, rows), (True, []))
+    c.true("SDK:失敗訊息點名欄位", "urls" in proc.stderr + proc.stdout)
+
+
+def check_build(c: Checker) -> None:
+    b = load_build()
+    ai, fd, ar = load("actor_input"), load("findings"), load("actor_run")
+    skill = ROOT / "skills" / "aeo-technical-audit"
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "technical-audit"
+        files = b.build(out)
+        c.eq("回傳的清單已排序且不重複", files, sorted(set(files)))
+        c.eq("清單就是磁碟上的檔案", files,
+             sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()))
+        for rel in [".actor/actor.json", ".actor/input_schema.json", ".actor/dataset_schema.json",
+                    "Dockerfile", "requirements.txt", "README.md", "LICENSE", "data/ai-bots.json",
+                    "src/main.py", "src/actor_run.py", "src/runner.py", "src/netguard.py",
+                    "src/egress_proxy.py", "src/audit.py", "src/render_probe.py"]:
+            c.true(f"含 {rel}", rel in files)
+        c.eq("不含 skill 的 audit_extras.py、快取與本機執行的殘留",
+             [f for f in files if f.endswith("audit_extras.py") or "__pycache__" in f
+              or f.endswith(".pyc") or f.startswith("storage/") or ".DS_Store" in f], [])
+        for rel, src in [("src/audit.py", skill / "scripts" / "audit.py"),
+                         ("src/render_probe.py", skill / "scripts" / "render_probe.py"),
+                         ("data/ai-bots.json", skill / "data" / "ai-bots.json"),
+                         ("LICENSE", ROOT / "LICENSE")]:
+            c.eq(f"{rel} 與原檔位元組相同", (out / rel).read_bytes(), src.read_bytes())
+
+        actor = json.loads((out / ".actor" / "actor.json").read_text(encoding="utf-8"))
+        schema = json.loads((out / ".actor" / "input_schema.json").read_text(encoding="utf-8"))
+        dataset = json.loads((out / ".actor" / "dataset_schema.json").read_text(encoding="utf-8"))
+        c.eq("actor.json 的規格版本、名稱與標題",
+             (actor["actorSpecification"], actor["name"], actor["title"]),
+             (1, "aeo-technical-audit", "SEO & AI-Readiness Technical Audit"))
+        c.true("版本格式是 數字.數字", re.fullmatch(r"\d+\.\d+", actor["version"]))
+        c.true("actor.json 指向的設定檔存在",
+               (out / ".actor" / actor["input"]).is_file()
+               and (out / ".actor" / actor["storages"]["dataset"]).is_file())
+        c.true("記憶體下限不超過上限", actor["minMemoryMbytes"] <= actor["maxMemoryMbytes"])
+        c.false("actor.json 的說明是英文", CJK_RE.search(json.dumps(actor, ensure_ascii=False)))
+
+        props = schema["properties"]
+        c.eq("輸入欄位", set(props), {"urls", "maxPagesPerSite", "checkAiCrawlers",
+                                    "probeConfirmations", "renderCheck", "timeoutSecs"})
+        c.eq("schemaVersion 與必填欄位", (schema["schemaVersion"], schema["required"]),
+             (1, ["urls"]))
+        for field, (low, high, default) in ai.LIMITS.items():
+            c.eq(f"{field} 的型別、範圍與預設值",
+                 tuple(props[field].get(k) for k in ("type", "minimum", "maximum", "default")),
+                 ("integer", low, high, default))
+        for field, default in ai.FLAGS.items():
+            c.eq(f"{field} 的型別與預設值", (props[field].get("type"), props[field].get("default")),
+                 ("boolean", default))
+        c.eq("urls 的型別與數量上限",
+             tuple(props["urls"].get(k) for k in ("type", "editor", "minItems", "maxItems")),
+             ("array", "stringList", 1, ai.MAX_URLS))
+        c.eq("每個欄位都有標題與說明",
+             [k for k, v in props.items() if not (v.get("title") and v.get("description"))], [])
+        c.false("輸入表單是英文", CJK_RE.search(json.dumps(schema, ensure_ascii=False)))
+        defaults = {k: v["default"] for k, v in props.items() if "default" in v}
+        cfg = ai.normalise_input({**defaults, "urls": props["urls"]["prefill"]})
+        c.eq("表單的預設值通過輸入驗證", len(cfg["urls"]), 1)
+
+        c.eq("資料集設定的規格版本", dataset["actorSpecification"], 1)
+        c.true("至少有一個檢視", dataset["views"])
+        for name, view in dataset["views"].items():
+            fields = view["transformation"]["fields"]
+            c.eq(f"檢視 {name} 只用輸出列有的欄位",
+                 [f for f in fields if f not in fd.ROW_KEYS], [])
+            c.eq(f"檢視 {name} 的欄位設定都在欄位清單裡",
+                 [k for k in view["display"]["properties"] if k not in fields], [])
+
+        readme = (out / "README.md").read_text(encoding="utf-8")
+        low = readme.lower()
+        c.false("README 沒有中日韓文字", CJK_RE.search(readme))
+        c.eq("README 不含保證或合規的字眼", [w for w in FORBIDDEN if w in low], [])
+        c.true("README 說明兩個計費事件", ar.PAGE_EVENT in readme and ar.SITE_EVENT in readme)
+        c.true("README 說明資料中心 IP 的限制", "data-center ip" in low or "datacenter ip" in low)
+        c.eq("README 提到每一個輸入欄位", [k for k in props if k not in readme], [])
+        c.eq("README 提到每一項檢查",
+             [k for k in [*fd.PAGE_CHECKS, *fd.SITE_CHECKS] if k not in readme], [])
+
+        uses_sdk = sorted(f for f in files if f.endswith(".py") and re.search(
+            r"^\s*(?:import apify|from apify)\b", (out / f).read_text(encoding="utf-8"), re.M))
+        c.eq("只有 main.py 用到 Apify SDK", uses_sdk, ["src/main.py"])
+
+        reqs = (out / "requirements.txt").read_text(encoding="utf-8")
+        c.eq("requirements 列出執行需要的套件",
+             [d for d in ("apify", "httpx", "protego", "beautifulsoup4")
+              if not re.search(rf"^{d}\b", reqs, re.M)], [])
+        c.false("requirements 不重裝 playwright(映像檔內建的版本才對得上瀏覽器)",
+                re.search(r"^playwright\b", reqs, re.M))
+        docker = (out / "Dockerfile").read_text(encoding="utf-8")
+        c.true("基底映像是釘住版本的 Playwright Python 映像", re.search(
+            r"^FROM apify/actor-python-playwright:3\.\d+-\d+\.\d+\.\d+\s*$", docker, re.M))
+        c.true("進入點是 src/main.py", re.search(r'^CMD .*src/main\.py', docker, re.M))
+
+        # 可重現,而且重新組裝會清掉上一次的殘留
+        again = Path(tmp) / "again"
+        c.eq("兩次組裝的檔案清單相同", b.build(again), files)
+        c.eq("兩次組裝的內容相同", tree_digest(again, files), tree_digest(out, files))
+        (out / "src" / "stale.py").write_text("x = 1\n", encoding="utf-8")
+        b.build(out)
+        c.false("重新組裝清掉殘留的檔案", (out / "src" / "stale.py").exists())
+        # 輸出位置不能是原始碼所在的資料夾,也不能包住它:組裝前會先清空輸出位置
+        for bad in (b.ACTOR, b.ACTOR / "src", b.ROOT, b.ROOT.parent, b.ROOT / "skills"):
+            c.raises_as(f"拒絕輸出到 {bad.name or bad}", b.BuildError, b.check_destination, bad)
+        c.eq("暫存資料夾可以", b.check_destination(Path(tmp) / "fresh"), None)
+        c.eq("repo 裡的 dist/ 可以",
+             b.check_destination(b.ROOT / "dist" / "apify" / "technical-audit"), None)
+        # 不刪不是自己產生的資料夾
+        other = Path(tmp) / "other"
+        other.mkdir()
+        (other / "keep.txt").write_text("mine", encoding="utf-8")
+        c.raises_as("拒絕覆蓋不是組裝產物的資料夾", b.BuildError, b.build, other)
+        c.eq("原有的檔案還在", (other / "keep.txt").read_text(encoding="utf-8"), "mine")
+
+        cli = subprocess.run([sys.executable, str(ROOT / "apify" / "build.py"), "-o",
+                              str(Path(tmp) / "cli")], capture_output=True, text=True)
+        c.eq("CLI 組裝成功", (cli.returncode, (Path(tmp) / "cli" / "src" / "main.py").is_file()),
+             (0, True))
+
+        # 組裝出來的資料夾自己能跑,不靠 repo 裡的 skill
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_site_handler())
+        except PermissionError as exc:
+            c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+            return
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            proc = subprocess.run(
+                ["uv", "run", "--script", str(out / "src" / "runner.py"), f"{base}/index.html",
+                 "--no-ai-check", "--no-render", "--allow-host", "127.0.0.1"],
+                capture_output=True, text=True, timeout=600)
+            rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+            c.eq("組裝後的 runner 可以獨立執行", (proc.returncode, len(rows)), (0, 1))
+            if proc.returncode != 0:
+                c.true("stderr:" + proc.stderr[-500:], False)
+            c.true("而且稽核有結果", rows and rows[0]["error"] is None and rows[0]["title"])
+            if "--with-apify" in sys.argv:
+                check_apify_run(c, out, base)
+        finally:
+            srv.shutdown()
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
@@ -1397,6 +1906,8 @@ SECTIONS = [
     ("對外連線的過濾代理", check_proxy),
     ("渲染探測的包裝", check_extras),
     ("執行流程", check_runner),
+    ("計費與執行控制", check_actor_run),
+    ("組裝", check_build),
 ]
 
 

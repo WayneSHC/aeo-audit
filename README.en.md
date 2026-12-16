@@ -171,6 +171,10 @@ each tool call is charged to your Agensi balance on top of the price. It doesn't
 and has no one-page summary or two-run comparison. For both full skills, install from this
 repo as shown above.
 
+**Apify.** The technical audit is also packaged as an Apify Actor: many URLs in, one row of
+English findings per page. Its source is in [`apify/technical-audit/`](apify/technical-audit/).
+It is not published yet.
+
 ## What's in the box
 
 | Skill | Purpose | API key |

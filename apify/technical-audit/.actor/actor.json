@@ -1,0 +1,14 @@
+{
+    "actorSpecification": 1,
+    "name": "aeo-technical-audit",
+    "title": "SEO & AI-Readiness Technical Audit",
+    "description": "Checks whether search engines and AI crawlers can fetch, render and index a page: live requests made as AI crawler user agents, a JavaScript rendering comparison, JSON-LD validation and on-page SEO tags. One row per page, with the measured evidence behind every finding.",
+    "version": "0.1",
+    "buildTag": "latest",
+    "minMemoryMbytes": 1024,
+    "maxMemoryMbytes": 2048,
+    "input": "./input_schema.json",
+    "storages": {
+        "dataset": "./dataset_schema.json"
+    }
+}

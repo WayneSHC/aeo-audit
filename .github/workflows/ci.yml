@@ -64,6 +64,9 @@ jobs:
       - run: PYTHONHASHSEED=random python3 tests/test_build_summary.py
       # Agensi 套件:組裝規則、可重現性,以及腳本單獨放進空目錄能不能跑。
       - run: python3 tests/test_agensi_build.py
+      # Apify Actor:輸入驗證、頁面 SEO、英文結論、位址防護、計費流程與組裝。
+      # --with-apify 另外用真的 Apify SDK 在本機跑幾次,確認計費照著走(不需要帳號)。
+      - run: python3 tests/test_apify_actor.py --with-apify
 
   test-render:
     name: 渲染落差偵測
@@ -85,6 +88,8 @@ jobs:
         run: uv run --script skills/aeo-technical-audit/scripts/render_probe.py --install
       # SSR/CSR 落差是這個專案最主要的差異化,壞掉必須立刻知道
       - run: python3 tests/test_audit.py --with-render
+      # Actor 讓 Chromium 的流量走過濾代理;代理有沒有擋住內部位址只有真的開瀏覽器才測得到。
+      - run: python3 tests/test_apify_actor.py --with-render
 
   degradation:
     name: 降級路徑

@@ -1,0 +1,57 @@
+{
+    "title": "SEO & AI-Readiness Technical Audit",
+    "type": "object",
+    "schemaVersion": 1,
+    "properties": {
+        "urls": {
+            "title": "Pages to audit",
+            "type": "array",
+            "description": "One URL per line. Each URL is treated as the entry page of its site: robots.txt, the sitemap and the live AI-crawler requests are checked once for it. Public http and https addresses only.",
+            "editor": "stringList",
+            "prefill": ["https://example.com"],
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+        },
+        "maxPagesPerSite": {
+            "title": "Pages per site",
+            "type": "integer",
+            "description": "How many pages to audit for each URL above. With 1, only the URL itself is audited. With more, further pages on the same host are taken from the site's sitemap, in the order the sitemap lists them.",
+            "default": 1,
+            "minimum": 1,
+            "maximum": 50,
+            "unit": "pages"
+        },
+        "checkAiCrawlers": {
+            "title": "Send live requests as AI crawlers",
+            "type": "boolean",
+            "description": "Requests the entry page with each AI crawler's user agent and compares the response with what a browser gets. This is what finds blocks made by a CDN or firewall that robots.txt does not show. It runs once per site, takes two to three minutes at the default settings, and is charged as its own event. Turn it off to check robots.txt rules only.",
+            "default": true
+        },
+        "probeConfirmations": {
+            "title": "Requests per AI crawler",
+            "type": "integer",
+            "description": "How many times each crawler user agent is tried. Bot management on CDNs is often probabilistic, so one request can show a block that the next does not. With 3, a crawler that is blocked only some of the time is reported as intermittent. With 1 the check is about three times faster and a single result is taken at face value.",
+            "default": 3,
+            "minimum": 1,
+            "maximum": 5,
+            "unit": "requests"
+        },
+        "renderCheck": {
+            "title": "Compare static HTML with the rendered page",
+            "type": "boolean",
+            "description": "Loads each page in headless Chromium and measures how much of the rendered text is already in the HTML the server sent. Most AI crawlers do not run JavaScript, so text that only appears after rendering is text they do not see.",
+            "default": true
+        },
+        "timeoutSecs": {
+            "title": "Timeout per request",
+            "type": "integer",
+            "description": "How long to wait for each HTTP request and for the page to load in the browser.",
+            "default": 25,
+            "minimum": 5,
+            "maximum": 60,
+            "unit": "seconds"
+        }
+    },
+    "required": ["urls"]
+}

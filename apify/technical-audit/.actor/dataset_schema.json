@@ -1,0 +1,68 @@
+{
+    "actorSpecification": 1,
+    "fields": {},
+    "views": {
+        "overview": {
+            "title": "Overview",
+            "transformation": {
+                "fields": [
+                    "url",
+                    "error",
+                    "issueCount",
+                    "warningCount",
+                    "httpStatus",
+                    "indexable",
+                    "title",
+                    "canonicalStatus",
+                    "h1Count",
+                    "mainContentChars",
+                    "likelyJsShell",
+                    "sentenceCoverage",
+                    "aiBotsBlocked",
+                    "aiBotsDisallowedByRobots"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "url": {"label": "URL", "format": "link"},
+                    "error": {"label": "Error", "format": "text"},
+                    "issueCount": {"label": "Issues", "format": "number"},
+                    "warningCount": {"label": "Warnings", "format": "number"},
+                    "httpStatus": {"label": "HTTP status", "format": "number"},
+                    "indexable": {"label": "Indexable", "format": "boolean"},
+                    "title": {"label": "Title", "format": "text"},
+                    "canonicalStatus": {"label": "Canonical", "format": "text"},
+                    "h1Count": {"label": "H1 count", "format": "number"},
+                    "mainContentChars": {"label": "Static text (chars)", "format": "number"},
+                    "likelyJsShell": {"label": "Likely JS shell", "format": "boolean"},
+                    "sentenceCoverage": {"label": "Rendered text found in static HTML", "format": "number"},
+                    "aiBotsBlocked": {"label": "AI crawlers blocked (live)", "format": "array"},
+                    "aiBotsDisallowedByRobots": {"label": "AI crawlers disallowed by robots.txt", "format": "array"}
+                }
+            }
+        },
+        "findings": {
+            "title": "Findings",
+            "transformation": {
+                "fields": [
+                    "url",
+                    "issueCount",
+                    "warningCount",
+                    "findings",
+                    "rawAuditKey"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "url": {"label": "URL", "format": "link"},
+                    "issueCount": {"label": "Issues", "format": "number"},
+                    "warningCount": {"label": "Warnings", "format": "number"},
+                    "findings": {"label": "Findings", "format": "array"},
+                    "rawAuditKey": {"label": "Raw audit (key-value store key)", "format": "text"}
+                }
+            }
+        }
+    }
+}
