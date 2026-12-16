@@ -67,6 +67,7 @@ apify/
       findings.py           量測結果 → 英文結論與輸出列
       actor_extras.py       渲染探測（不經 uv，直接用當前直譯器）
       netguard.py           每次請求前檢查目標是不是公開位址
+      egress_proxy.py       本機過濾代理，瀏覽器的流量全部經過它
       runner.py             每個網站的執行流程，也是不需要 Apify 的 CLI
 ```
 
@@ -149,10 +150,13 @@ apify/
 
 - 每頁會被抓兩次（`audit()` 一次、頁面 SEO 一次），另加每站一次 `robots.txt` 和 sitemap。
 - 私有位址的阻擋分三層：輸入的主機名稱先轉成實際送出的形式再檢查；每次 HTTP 請求（含每一次轉址、
-  `audit.py` 自己發的請求）送出前再查 DNS 解析結果；Chromium 渲染時攔下每條請求鏈的第一個請求
-  （`render_probe.py` 新增的 `--public-only`，預設關閉）。
-- 擋不住的有三種：沒有把連線釘在查過的 IP 上，DNS rebinding 仍可繞過；瀏覽器裡的伺服器端轉址
-  由瀏覽器自己跟，請求會送出，但主文件被帶走時整份渲染結果丟棄；頁面開的 WebSocket 不經過攔截。
+  `audit.py` 自己發的請求）送出前再查 DNS 解析結果；Chromium 的所有流量經過本機過濾代理
+  （`render_probe.py` 新增的 `--proxy`，預設不用），代理查完位址後自己連到查過的那個 IP，
+  所以轉址、iframe、WebSocket、彈出視窗與 DNS rebinding 都在同一個點擋下。主文件被帶到
+  非公開位址時整份渲染結果丟棄。
+- 還擋不住的一種：`audit.py` 與取頁用的 HTTP 用戶端只在送出前查一次，沒有把連線釘在查過的 IP 上，
+  DNS rebinding 可以讓它連到內部位址。那個回應只會進到買家自己的輸出，被稽核的網站讀不到，
+  所以沒有讓它也走代理。
 - Dockerfile 在本機只做語法檢查；實際建置由 Apify 在上架時執行。
 - Apify 的資料中心 IP 可能被目標站的 CDN 另眼相看，實測結果會和住宅 IP 不同。README 要寫明。
 

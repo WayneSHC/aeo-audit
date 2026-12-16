@@ -10,8 +10,10 @@ Actor 把 aeo-technical-audit 的量測包成按次計費的服務,另外補上�
 
 from __future__ import annotations
 
+import http.client
 import importlib
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -916,6 +918,135 @@ def check_netguard(c: Checker) -> None:
     c.eq("allow_hosts 與是否啟用", (allow.allow_hosts, guard.allow_hosts),
          (frozenset({"127.0.0.1"}), frozenset()))
 
+    # addresses():可以連去哪些位址。過濾代理用它把連線釘在檢查過的位址上。
+    c.eq("回傳檢查過的位址", guard.addresses("example.com"), ["93.184.216.34"])
+    c.eq("IP 位址原樣回傳", guard.addresses("93.184.216.34"), ["93.184.216.34"])
+    c.eq("IPv6 位址原樣回傳", guard.addresses("[2606:2800:220:1::1]"), ["2606:2800:220:1::1"])
+    c.raises_as("位址不公開時同樣擋下", m.BlockedAddress, guard.addresses, "rebind.example.com")
+    named = m.Guard(allow_hosts=["dev.test", "nodns.test", "127.0.0.1"],
+                    resolver=FakeResolver({"dev.test": ["127.0.0.1"]}))
+    c.eq("放行的名稱回傳解析結果", named.addresses("dev.test"), ["127.0.0.1"])
+    c.eq("放行的 IP 原樣回傳", named.addresses("127.0.0.1"), ["127.0.0.1"])
+    c.eq("放行但查不到的名稱交給系統解析", named.addresses("nodns.test"), ["nodns.test"])
+
+
+# --------------------------------------------------------------------------
+# 對外連線的過濾代理(瀏覽器的流量走這裡)
+# --------------------------------------------------------------------------
+
+def proxy_get(proxy_url: str, url: str, timeout: float = 10):
+    """經由代理發一個 GET。
+
+    不用 urllib 的 ProxyHandler:它會照作業系統的設定讓某些位址繞過代理
+    (macOS 預設包含 169.254/16),測試就會變成真的去連那個位址。
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", int(proxy_url.rsplit(":", 1)[1]),
+                                      timeout=timeout)
+    try:
+        conn.request("GET", url)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+class OnceThenBlocked:
+    """第一次回答本機位址,之後一律拒絕:模擬 DNS 答案在兩次連線之間改變。"""
+
+    def __init__(self, blocked_error) -> None:
+        self.calls = 0
+        self._error = blocked_error
+
+    def addresses(self, host: str) -> list[str]:
+        self.calls += 1
+        if self.calls == 1:
+            return ["127.0.0.1"]
+        raise self._error(f"{host} resolves to a non-public address (10.0.0.5).")
+
+
+def check_proxy(c: Checker) -> None:
+    ng, m = load("netguard"), load("egress_proxy")
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_site_handler())
+    except PermissionError as exc:
+        c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    resolver = FakeResolver({"fixture.test": ["127.0.0.1"], "evil.test": ["10.0.0.5"]})
+    proxy = m.EgressProxy(ng.Guard(allow_hosts=["fixture.test"], resolver=resolver))
+    url = proxy.start()
+    proxy_port = int(url.rsplit(":", 1)[1])
+    try:
+        c.true("代理只聽本機", url.startswith("http://127.0.0.1:"))
+        c.eq("重複啟動回傳同一個位址", proxy.start(), url)
+
+        # fixture.test 不存在於系統的 DNS。連得上,代表連線去的是代理自己查到的位址。
+        status, body = proxy_get(url, f"http://fixture.test:{port}/index.html")
+        c.eq("放行的主機:連到檢查過的位址", status, 200)
+        c.true("內容原樣轉回", b"</html>" in body.lower() and len(body) > 200)
+        c.eq("帶查詢字串的網址照樣轉送",
+             proxy_get(url, f"http://fixture.test:{port}/short.html?a=1&b=2")[0], 200)
+        c.false("放行的主機不算被擋", proxy.was_blocked("fixture.test"))
+
+        c.eq("沒放行的本機位址:403", proxy_get(url, f"http://127.0.0.1:{port}/index.html")[0], 403)
+        c.true("記下被擋的主機", proxy.was_blocked("127.0.0.1"))
+        status, body = proxy_get(url, "http://evil.test/secret")
+        c.eq("解析到內部位址的名稱:403", status, 403)
+        c.true("被擋的回應說明原因", b"non-public" in body)
+        c.true("記下被擋的名稱", proxy.was_blocked("evil.test") and proxy.was_blocked("EVIL.test"))
+        c.eq("雲端 metadata 位址:403", proxy_get(url, "http://169.254.169.254/latest/meta-data/")[0], 403)
+
+        # CONNECT:HTTPS 與 WebSocket 走這條
+        conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=10)
+        conn.set_tunnel("fixture.test", port)
+        conn.request("GET", "/short.html")
+        resp = conn.getresponse()
+        c.eq("CONNECT 通道可用", resp.status, 200)
+        resp.read()
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=10)
+        conn.set_tunnel("10.0.0.9", 443)
+        c.raises_as("CONNECT 到內部位址被拒", OSError, conn.request, "GET", "/")
+        conn.close()
+        c.true("CONNECT 被擋也記下", proxy.was_blocked("10.0.0.9"))
+        conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=10)
+        conn.set_tunnel("::1", 443)
+        c.raises_as("CONNECT 到 IPv6 迴環被拒", OSError, conn.request, "GET", "/")
+        conn.close()
+
+        # 不是代理請求的東西:拒絕,而且代理還活著
+        for junk in (b"GET /index.html HTTP/1.1\r\nHost: x\r\n\r\n",
+                     b"GET ftp://example.com/ HTTP/1.1\r\n\r\n",
+                     b"CONNECT nohostport HTTP/1.1\r\n\r\n",
+                     b"garbage\r\n\r\n"):
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=10) as raw:
+                raw.sendall(junk)
+                reply = raw.recv(200)
+            c.true(f"拒絕 {junk[:24]!r}", reply.startswith(b"HTTP/1.1 400"))
+        c.eq("壞請求之後代理照常服務",
+             proxy_get(url, f"http://fixture.test:{port}/index.html")[0], 200)
+
+        # 每一條連線都重新問一次:第一次放行不代表之後都放行
+        flip = OnceThenBlocked(ng.BlockedAddress)
+        second = m.EgressProxy(flip)
+        second_url = second.start()
+        try:
+            c.eq("第一條連線放行", proxy_get(second_url, f"http://rebind.test:{port}/index.html")[0], 200)
+            c.eq("DNS 答案變成內部位址後擋下",
+                 proxy_get(second_url, f"http://rebind.test:{port}/index.html")[0], 403)
+            c.eq("兩條連線各檢查一次", flip.calls, 2)
+        finally:
+            second.stop()
+    finally:
+        proxy.stop()
+        srv.shutdown()
+    try:
+        socket.create_connection(("127.0.0.1", proxy_port), timeout=2).close()
+        c.true("stop() 之後不再接受連線", False)
+    except OSError:
+        c.true("stop() 之後不再接受連線", True)
+
 
 # --------------------------------------------------------------------------
 # 渲染探測的包裝
@@ -926,6 +1057,8 @@ import json, sys
 mode = sys.argv[1]
 if mode == "ok":
     print(json.dumps({"main_text": "hello", "rendered_html_bytes": 5, "argv": sys.argv[2:]}))
+elif mode == "landed-internal":
+    print(json.dumps({"main_text": "secret admin page", "final_url": "http://10.0.0.5/admin"}))
 elif mode == "no-chromium":
     print(json.dumps({"error": "Chromium 尚未安裝。"}, ensure_ascii=False), file=sys.stderr)
     sys.exit(2)
@@ -935,6 +1068,20 @@ elif mode == "crash":
 elif mode == "garbage":
     print("<html>not json</html>")
 """
+
+
+class FakeProxy:
+    def __init__(self, blocked=(), fail: bool = False) -> None:
+        self.blocked = set(blocked)
+        self.fail = fail
+
+    def start(self) -> str:
+        if self.fail:
+            raise OSError("cannot bind")
+        return "http://127.0.0.1:9"
+
+    def was_blocked(self, host: str) -> bool:
+        return host in self.blocked
 
 
 def check_extras(c: Checker) -> None:
@@ -950,10 +1097,19 @@ def check_extras(c: Checker) -> None:
         ok = run("ok")
         c.eq("渲染成功", (ok["available"], ok["main_text"]), (True, "hello"))
         c.eq("傳給探測腳本的參數", ok["argv"], ["https://a.com/x", "--timeout", "12.0"])
-        guarded = run("ok", public_only=True, allow_hosts=["127.0.0.1", "dev.test"])
-        c.eq("啟用位址檢查時把旗標傳下去", guarded["argv"],
-             ["https://a.com/x", "--timeout", "12.0", "--public-only",
-              "--allow-host", "127.0.0.1", "--allow-host", "dev.test"])
+        guarded = run("ok", proxy=FakeProxy())
+        c.eq("有過濾代理時讓瀏覽器走代理", guarded["argv"],
+             ["https://a.com/x", "--timeout", "12.0", "--proxy", "http://127.0.0.1:9"])
+        c.eq("代理沒擋下任何東西時結果照常", (guarded["available"], guarded["main_text"]),
+             (True, "hello"))
+        landed = run("landed-internal", proxy=FakeProxy(blocked={"10.0.0.5"}))
+        c.eq("主文件落在被擋的位址:丟棄結果", landed["available"], False)
+        c.true("丟棄的原因", "non-public" in landed["reason"])
+        c.false("被丟棄的內容沒有留在結果裡", "secret" in json.dumps(landed))
+        dead = run("ok", proxy=FakeProxy(fail=True))
+        c.eq("代理起不來時不渲染,而不是不經過濾就渲染", dead["available"], False)
+        c.false("沒有執行探測腳本", "main_text" in dead)
+        c.true("代理起不來的原因是英文", dead["reason"] and not CJK_RE.search(dead["reason"]))
         for mode in ("no-chromium", "crash", "garbage"):
             r = run(mode)
             c.eq(f"{mode}:標為不可用", r["available"], False)
@@ -1011,6 +1167,18 @@ def make_site_handler():
                 html = ("<html><head><title>JS escape</title></head><body><main>"
                         "<p>This sentence is public and stays on the page.</p></main>"
                         "<script>location.href = 'http://10.255.255.1/secret';</script>"
+                        "</body></html>")
+                return self._send(200, "text/html; charset=utf-8", html.encode())
+            if path == "/escape-img":
+                return self._send(302, "text/plain", b"",
+                                  Location="http://10.255.255.3/pixel.png")
+            if path == "/subresources.html":
+                html = ("<html><head><title>Subresources</title></head><body><main>"
+                        "<p>This sentence is public and stays on the page.</p></main>"
+                        '<img src="/escape-img" alt="">'
+                        '<iframe src="http://10.255.255.4/frame"></iframe>'
+                        "<script>try { new WebSocket('ws://10.255.255.2:8080/ws'); } catch (e) {}"
+                        "fetch('http://10.255.255.5/api').catch(function () {});</script>"
                         "</body></html>")
                 return self._send(200, "text/html; charset=utf-8", html.encode())
             if path == "/big5.html":
@@ -1138,26 +1306,48 @@ def check_runner(c: Checker) -> None:
                        and rows[0]["sentenceCoverage"] < 1.0)
                 c.true("渲染落差有結論",
                        severity_of(rows[0], "content.render_gap") in ("issue", "warning"))
-            probe = ROOT / "skills" / "aeo-technical-audit" / "scripts" / "render_probe.py"
+            proc, rows = run_cli([f"{base}/js-escape.html", "--no-ai-check", *local])
+            c.eq("頁面把瀏覽器導向內部位址時,稽核照常完成", (proc.returncode, len(rows)), (0, 1))
+            if rows:
+                c.eq("渲染落差標為未量測", severity_of(rows[0], "content.render_gap"), "not_measured")
+                c.eq("其餘量測還在", rows[0]["title"], "JS escape")
 
-            def render(*flags, path="csr.html", timeout="15"):
-                out = subprocess.run(["uv", "run", "--script", str(probe), f"{base}/{path}",
-                                      "--timeout", timeout, *flags],
-                                     capture_output=True, text=True, timeout=300)
-                text = json.loads(out.stdout)["main_text"] if out.returncode == 0 else None
-                return out.returncode, text
+            ng, px, ex = load("netguard"), load("egress_proxy"), load("actor_extras")
+            command = ["uv", "run", "--script",
+                       str(ROOT / "skills" / "aeo-technical-audit" / "scripts" / "render_probe.py")]
 
-            guarded = ("--public-only", "--allow-host", "127.0.0.1")
-            c.true("預設不檢查位址(skill 的行為不變)", render()[1])
-            c.eq("--public-only 擋下本機位址,不回傳渲染結果", render("--public-only"), (3, None))
-            c.true("--allow-host 放行指定主機", render(*guarded)[1])
-            # 頁面上的 JavaScript 把瀏覽器導向內部位址:導覽被擋下,瀏覽器停在空白頁。
-            # 拿空白頁去比會量出假的渲染落差,所以整份結果丟掉。
-            c.eq("JavaScript 把主文件導向內部位址時丟棄結果",
-                 render(*guarded, path="js-escape.html", timeout="8"), (3, None))
-            # 伺服器端轉址由瀏覽器自己跟,攔不住請求,但整份結果要丟掉。
-            c.eq("主文件被轉到內部位址時丟棄結果",
-                 render(*guarded, path="escape", timeout="5"), (3, None))
+            def render(path, allow=("127.0.0.1",), timeout=15.0):
+                proxy = px.EgressProxy(ng.Guard(allow_hosts=allow))
+                try:
+                    return (ex.Extras(command, proxy=proxy)
+                            .run_render_probe(f"{base}/{path}", timeout), proxy)
+                finally:
+                    proxy.stop()
+
+            plain = ex.Extras(command).run_render_probe(f"{base}/csr.html", 15.0)
+            c.true("不經代理時照常渲染(skill 的行為不變)",
+                   plain["available"] and "只有在瀏覽器執行" in plain["main_text"])
+            ok, proxy = render("csr.html")
+            c.true("經代理渲染:JavaScript 加上的句子讀得到",
+                   ok["available"] and "只有在瀏覽器執行" in ok.get("main_text", ""))
+            c.true("回報最後停在哪個網址", ok.get("final_url", "").endswith("/csr.html"))
+            # 沒放行就連不到本機,證明瀏覽器連本機位址也經過代理。
+            refused, proxy = render("csr.html", allow=())
+            c.eq("沒放行時瀏覽器連不到本機", refused["available"], False)
+            c.true("原因是位址不公開", "non-public" in refused.get("reason", ""))
+            c.true("是代理擋下的", proxy.was_blocked("127.0.0.1"))
+            # 主文件被帶到內部位址:JavaScript 導覽與伺服器端轉址都在連線前擋下。
+            for path, label in (("js-escape.html", "JavaScript 導覽"), ("escape", "伺服器端轉址")):
+                gone, proxy = render(path, timeout=8.0)
+                c.eq(f"{label}到內部位址:丟棄渲染結果", gone["available"], False)
+                c.true(f"{label}到內部位址:連線沒有建立", proxy.was_blocked("10.255.255.1"))
+            # 主文件沒被帶走時渲染照常,但頁面碰內部位址的每一條路都被擋。
+            sub, proxy = render("subresources.html", timeout=8.0)
+            c.true("主文件留在原地時照常渲染",
+                   sub["available"] and "stays on the page" in sub.get("main_text", ""))
+            for host, label in (("10.255.255.2", "WebSocket"), ("10.255.255.3", "子資源的轉址"),
+                                ("10.255.255.4", "iframe"), ("10.255.255.5", "fetch")):
+                c.true(f"{label}連內部位址被擋", proxy.was_blocked(host))
     finally:
         srv.shutdown()
 
@@ -1168,6 +1358,7 @@ SECTIONS = [
     ("sitemap 取頁", check_sitemap),
     ("英文結論", check_findings),
     ("請求前的位址檢查", check_netguard),
+    ("對外連線的過濾代理", check_proxy),
     ("渲染探測的包裝", check_extras),
     ("執行流程", check_runner),
 ]

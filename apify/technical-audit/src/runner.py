@@ -25,7 +25,8 @@ Per start URL:
 5. Repeat 3 and 4, without the live requests, for further pages from the sitemap.
 
 Every outgoing request, including the ones `audit.py` makes and every redirect
-hop, passes through `netguard` first.
+hop, passes through `netguard` first. The headless browser cannot be vetted
+request by request, so all of its traffic goes through `egress_proxy`.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ if str(HERE) not in sys.path:
 import actor_extras  # noqa: E402
 import actor_input  # noqa: E402
 import audit  # noqa: E402
+import egress_proxy  # noqa: E402
 import findings  # noqa: E402
 import netguard  # noqa: E402
 import onpage  # noqa: E402
@@ -138,12 +140,11 @@ class _GuardedHttpx:
         return getattr(httpx, name)
 
 
-def _wire(guard: netguard.Guard):
+def _wire(guard: netguard.Guard, proxy: egress_proxy.EgressProxy):
     client_class = guarded_client_class(guard)
     audit.httpx = _GuardedHttpx(client_class)
     audit.audit_extras = actor_extras.Extras(
-        actor_extras.find_render_command(SKILL_SCRIPTS / "render_probe.py"),
-        public_only=True, allow_hosts=guard.allow_hosts)
+        actor_extras.find_render_command(SKILL_SCRIPTS / "render_probe.py"), proxy=proxy)
     return client_class
 
 
@@ -243,7 +244,16 @@ def audit_site(start_url: str, cfg: dict, *,
     they may go ahead; the Actor uses it to respect the run's spending limit.
     """
     guard = netguard.Guard(allow_hosts=cfg.get("allow_hosts", ()))
-    client_class = _wire(guard)
+    proxy = egress_proxy.EgressProxy(guard)      # starts on first use, by the render probe
+    try:
+        yield from _audit_site(start_url, cfg, guard, proxy, can_probe)
+    finally:
+        proxy.stop()
+
+
+def _audit_site(start_url: str, cfg: dict, guard: netguard.Guard,
+                proxy: egress_proxy.EgressProxy, can_probe: Callable[[], bool] | None):
+    client_class = _wire(guard, proxy)
     timeout = float(cfg["timeout_secs"])
     extra_wanted = cfg["max_pages_per_site"] - 1
 

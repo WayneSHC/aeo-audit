@@ -18,11 +18,15 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 NO_RENDERER = ("The rendered comparison is not available in this environment "
                "(Playwright is not installed).")
+NO_FILTER = ("The outbound connection filter could not be started, so the page was "
+             "not rendered.")
+LEFT_PUBLIC = ("The page sent the browser to a non-public address, so the rendered "
+               "result was discarded.")
 EXIT_NO_BROWSER = 2
-EXIT_LEFT_PUBLIC = 3
 
 
 def find_render_command(script: Path) -> list[str] | None:
@@ -46,20 +50,23 @@ def _ascii_tail(text: str) -> str:
 
 
 class Extras:
-    def __init__(self, render_command: list[str] | None, *, public_only: bool = False,
-                 allow_hosts=()) -> None:
+    """`proxy`, when given, is an `egress_proxy.EgressProxy`: the browser's traffic
+    all goes through it, and it refuses anything that is not a public address."""
+
+    def __init__(self, render_command: list[str] | None, *, proxy=None) -> None:
         self._command = list(render_command) if render_command else None
-        self._public_only = public_only
-        self._allow_hosts = sorted(allow_hosts)
+        self._proxy = proxy
 
     def run_render_probe(self, url: str, timeout: float) -> dict:
         if not self._command:
             return {"available": False, "reason": NO_RENDERER}
         cmd = [*self._command, url, "--timeout", str(timeout)]
-        if self._public_only:
-            cmd.append("--public-only")
-            for host in self._allow_hosts:
-                cmd += ["--allow-host", host]
+        if self._proxy is not None:
+            try:
+                cmd += ["--proxy", self._proxy.start()]
+            except OSError:
+                # Rendering without the filter would be the unsafe way to carry on.
+                return {"available": False, "reason": NO_FILTER}
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", timeout=timeout * 3 + 90)
@@ -71,10 +78,6 @@ class Extras:
         if proc.returncode == EXIT_NO_BROWSER:
             return {"available": False,
                     "reason": "Chromium is not installed in this environment."}
-        if proc.returncode == EXIT_LEFT_PUBLIC:
-            return {"available": False,
-                    "reason": "The page sent the browser to a non-public address, so the "
-                              "rendered result was discarded."}
         if proc.returncode != 0:
             tail = _ascii_tail(proc.stderr)
             return {"available": False,
@@ -88,6 +91,13 @@ class Extras:
         if not isinstance(data, dict):
             return {"available": False,
                     "reason": "The render probe returned output that could not be read."}
+        if self._proxy is not None:
+            # A refused navigation leaves the browser on the proxy's error page.
+            # Comparing that with the static HTML would report a render gap that
+            # is not there, so the whole result goes.
+            landed = urlsplit(str(data.get("final_url") or url)).hostname or ""
+            if self._proxy.was_blocked(landed):
+                return {"available": False, "reason": LEFT_PUBLIC}
         return {"available": True, **data}
 
     def fetch_crux(self, url: str, api_key: str | None, timeout: float) -> dict:

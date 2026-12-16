@@ -7,10 +7,12 @@ a private address and a public page can redirect to one. `Guard.check` is
 therefore called immediately before every request, redirect hops included (see
 `runner.py`, which hooks it into the HTTP client).
 
-What this does not do: it does not pin the connection to the address it checked.
-Between this lookup and the HTTP client's own lookup a hostile DNS server could
-answer differently (DNS rebinding). Closing that needs a custom transport and is
-listed under known limitations.
+`check` alone does not pin the connection to the address it checked: between this
+lookup and the HTTP client's own lookup a hostile DNS server could answer
+differently (DNS rebinding). `Guard.addresses` returns the checked addresses so a
+caller that opens the socket itself can connect to exactly those; `egress_proxy`
+does, and the headless browser goes through it. The plain HTTP client does not,
+which is listed under known limitations.
 """
 
 from __future__ import annotations
@@ -64,23 +66,31 @@ class Guard:
         self._cache[host] = (now + self._ttl, addresses)
         return addresses
 
-    def check(self, host: str) -> None:
-        """Return quietly if `host` may be requested; raise BlockedAddress otherwise."""
+    def addresses(self, host: str) -> list[str]:
+        """The addresses a connection to `host` may be made to.
+
+        Raises BlockedAddress if the host is not public. Connecting to one of the
+        returned addresses, rather than to the name, is what makes the check and
+        the connection agree.
+        """
         raw = (host or "").strip().lower()
         if raw.startswith("[") and raw.endswith("]"):
             raw = raw[1:-1]
-        if raw in self.allow_hosts:
-            return
         try:
             name = wire_host(raw)
         except ValueError:
-            raise BlockedAddress(f"{host!r} is not a valid hostname.") from None
-        if name in self.allow_hosts:
-            return
+            name = None
+        if raw in self.allow_hosts or (name is not None and name in self.allow_hosts):
+            target = name or raw
+            if as_ip(target) is not None:
+                return [target]
+            return self._lookup(target) or [target]
+        if name is None:
+            raise BlockedAddress(f"{host!r} is not a valid hostname.")
         if not is_public_host(name):
             raise BlockedAddress(f"{name} is a non-public address.")
         if as_ip(name) is not None:
-            return
+            return [name]
         addresses = self._lookup(name)
         if not addresses:
             raise BlockedAddress(
@@ -88,3 +98,8 @@ class Guard:
         private = [a for a in addresses if not _is_public_address(a)]
         if private:
             raise BlockedAddress(f"{name} resolves to a non-public address ({private[0]}).")
+        return addresses
+
+    def check(self, host: str) -> None:
+        """Return quietly if `host` may be requested; raise BlockedAddress otherwise."""
+        self.addresses(host)
