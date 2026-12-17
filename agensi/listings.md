@@ -31,7 +31,7 @@ Listing B 的價格、名稱、分類都是建議,最後由你決定。工具價
 2026-12-06 上架:https://www.agensi.io/skills/ai-crawler-block-finder-robots-txt-vs-cdn-reality
 
 這一節的英文內容是 2026-12-07 從 Agensi 公開頁同步回來的,就是上架中的版本。2026-12-08 在後台補上 Demo、換掉 use cases、
-拿掉第 3 個試用請求結尾的句點,這裡已跟著改。相容性說明、完整標籤和平台產生的欄位,
+拿掉第 3 個試用請求結尾的句點,這裡已跟著改。2026-12-17 在 Description 最後加了一段指到 Listing B,這裡也已跟著改。相容性說明、完整標籤和平台產生的欄位,
 公開頁沒顯示,取自同一頁內嵌的 listing 資料。在後台改了文案,這裡要跟著改;改了 skill 本身(SKILL.md、scripts/、references/),
 要重新組裝、上傳新版,再回頭對一次這裡的說法。
 
@@ -76,7 +76,7 @@ Delivers a prioritized fix list with evidence, robots.txt changes as a diff and 
 
 ### Description
 
-公開頁的標題是 About this skill。
+公開頁的標題是 About this skill。最後一段是 2026-12-17 加的,連到 Listing B。公開頁說明裡的連結沒有顏色也沒有底線,所以 B 的名稱用粗體。
 
 ```markdown
 Most AI crawler checkers only read robots.txt. The blocks that actually hide a site from ChatGPT, Perplexity and Claude usually happen somewhere else: in the CDN or firewall, often for one bot and not another, and sometimes only part of the time.
@@ -99,6 +99,8 @@ There's no composite score. Every number traces back to a readable line of the s
 **Network access:** the script contacts only the audited site, with at most 80 read-only GET requests, labelled as audit traffic. Nothing is sent anywhere else.
 
 **Limitations:** this edition doesn't compare JavaScript-rendered and static pages, though empty shells are still caught. It doesn't measure Core Web Vitals. Each run is a snapshot.
+
+**Reachable isn't the same as cited.** This skill checks whether AI crawlers can reach and read your page, not how often AI answers cite you. To measure that in ChatGPT and Perplexity, see the paid companion skill, [**AI Answer Share-of-Voice Sampler: ChatGPT Brand Visibility**](https://www.agensi.io/skills/ai-answer-share-of-voice-sampler-chatgpt-brand-visibility).
 ```
 
 ### Known limitations
