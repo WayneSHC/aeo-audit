@@ -21,7 +21,7 @@ import socket
 import time
 from typing import Callable, Iterable
 
-from actor_input import as_ip, is_public_host, wire_host
+from actor_input import as_ip, is_public_host, is_public_ip, wire_host
 
 
 class BlockedAddress(Exception):
@@ -35,7 +35,7 @@ def resolve(host: str) -> list[str]:
 
 def _is_public_address(text: str) -> bool:
     ip = as_ip(text.split("%", 1)[0])       # drop an IPv6 zone id
-    return ip is not None and ip.is_global and not ip.is_multicast
+    return ip is not None and is_public_ip(ip)
 
 
 class Guard:

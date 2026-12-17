@@ -900,6 +900,11 @@ def check_netguard(c: Checker) -> None:
         "linklocal.example.com": ["fe80::1%en0"],
         "mapped.example.com": ["::ffff:10.0.0.1"],
         "metadata.example.com": ["169.254.169.254"],
+        # IPv6 位址裡包著 IPv4:經過 NAT64 或 6to4 閘道時,實際到達的是裡面那個位址。
+        "nat64.example.com": ["64:ff9b::a00:5"],
+        "nat64-meta.example.com": ["64:ff9b::a9fe:a9fe"],
+        "sixtofour.example.com": ["2002:a00:5::1"],
+        "nat64-public.example.com": ["64:ff9b::5db8:d822"],
         "broken.example.com": OSError("dns failure"),
         "junk.example.com": ["not-an-address"],
     })
@@ -907,6 +912,10 @@ def check_netguard(c: Checker) -> None:
 
     c.eq("公開網域通過", guard.check("example.com"), None)
     c.eq("公開 IPv6 通過", guard.check("v6.example.com"), None)
+    c.eq("NAT64 位址裡包的是公開 IPv4 時通過", guard.check("nat64-public.example.com"), None)
+    for host in ["nat64.example.com", "nat64-meta.example.com", "sixtofour.example.com",
+                 "64:ff9b::a00:5"]:
+        c.raises_as(f"擋下包著內部 IPv4 的 IPv6 位址 {host}", m.BlockedAddress, guard.check, host)
     for host in ["rebind.example.com", "mixed.example.com", "loop6.example.com",
                  "linklocal.example.com", "mapped.example.com", "metadata.example.com",
                  "broken.example.com", "nxdomain.example.com", "junk.example.com"]:

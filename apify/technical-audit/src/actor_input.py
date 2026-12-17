@@ -47,6 +47,29 @@ def as_ip(host: str):
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
+# The NAT64 well-known prefix (RFC 6052): the last 32 bits are an IPv4 address.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def is_public_ip(ip) -> bool:
+    """Whether an address, as `as_ip` returns it, is on the public internet.
+
+    Some IPv6 addresses only wrap an IPv4 address: through a NAT64 or 6to4 gateway
+    the traffic ends up at the IPv4 address inside. Such an address is public only
+    if the one inside is public too. Which of these ranges `is_global` already
+    rejects differs between Python versions, so they are checked here.
+    """
+    if not ip.is_global or ip.is_multicast:
+        return False
+    if ip.version == 6:
+        inner = ip.sixtofour
+        if inner is None and ip in _NAT64:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None and (not inner.is_global or inner.is_multicast):
+            return False
+    return True
+
+
 def wire_host(host: str) -> str:
     """The hostname exactly as it goes on the wire: ASCII, lower case, no trailing dot.
 
@@ -85,7 +108,7 @@ def is_public_host(host: str) -> bool:
     """
     ip = as_ip(host)
     if ip is not None:
-        return ip.is_global and not ip.is_multicast
+        return is_public_ip(ip)
     if host == "localhost" or host.endswith(_PRIVATE_SUFFIXES):
         return False
     labels = host.split(".")
