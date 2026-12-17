@@ -284,13 +284,13 @@ def _static_main(raw: dict) -> dict:
         if state == "empty":
             text = (f"The HTML served to crawlers contains only {_count(chars, 'character')} "
                     f"of main content, and the page shows signs that its content is drawn "
-                    f"by JavaScript{signs}. AI crawlers do not run JavaScript, so they read "
+                    f"by JavaScript{signs}. Most AI crawlers do not run JavaScript, so they read "
                     "next to nothing here. Server-side rendering or pre-rendering fixes "
                     "this.")
         else:
             text = (f"The HTML served to crawlers contains only {chars} characters of main "
                     f"content, and the page shows signs that more is added by "
-                    f"JavaScript{signs}. AI crawlers do not run JavaScript, so they may "
+                    f"JavaScript{signs}. Most AI crawlers do not run JavaScript, so they may "
                     "miss that part. Server-side rendering or pre-rendering puts it in "
                     "the HTML.")
         return _finding("content.static_main", "issue", text, **evidence)
@@ -328,7 +328,7 @@ def _render_gap(raw: dict, requested: bool) -> dict:
                         f"{pct}% of the sentences on the rendered page are already in the "
                         "HTML that crawlers receive.", **rg)
     head = (f"{missing} of {_count(total, 'sentence')} on the rendered page are not in the "
-            f"HTML that crawlers receive ({pct}% coverage). AI crawlers do not run "
+            f"HTML that crawlers receive ({pct}% coverage). Most AI crawlers do not run "
             "JavaScript, so ")
     if coverage < RENDER_ISSUE_BELOW:
         return _finding("content.render_gap", "issue",
@@ -409,6 +409,13 @@ def _declared(raw: dict) -> tuple[dict, list[str]]:
         "could_not_evaluate": [b["ua"] for b in unknown],
     }
     if not raw.get("robots_txt_present"):
+        status = (raw.get("robots_txt") or {}).get("status")
+        if status is None or status == 429 or status >= 500:
+            # Not the same as "no rules": the rules exist or not, and nobody could read them.
+            what = "could not be fetched" if status is None else f"returned HTTP {status}"
+            return _finding("robots.declared", "not_measured",
+                            f"robots.txt {what}, so the rules it declares for AI crawlers "
+                            "could not be read.", **evidence), names
         return _finding("robots.declared", "pass",
                         "No robots.txt rules apply, so no AI crawler is disallowed from "
                         "this URL.", **evidence), names

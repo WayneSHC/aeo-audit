@@ -79,14 +79,15 @@ Crawlers that robots.txt already disallows are not requested: the site has said 
 and the finding reports the rule.
 
 With the defaults this is about 80 requests per site, spread over a couple of
-minutes. It runs once per site, on the entry page, whatever `maxPagesPerSite` is.
+minutes. It runs once per site in a run, on the first URL you list for that site,
+whatever `maxPagesPerSite` is and however many of the site's URLs you list.
 
 ## Input
 
 | Field | Default | Meaning |
 | :--- | :--- | :--- |
-| `urls` | required | 1 to 100 page URLs. Each is treated as the entry page of its site. |
-| `maxPagesPerSite` | 1 | Pages to audit per URL, 1 to 50. Pages after the first come from the site's sitemap, same host only, in sitemap order. |
+| `urls` | required | 1 to 100 page URLs. The first URL of each site is that site's entry page; further URLs of the same site are audited as single pages. No page is audited twice in a run. |
+| `maxPagesPerSite` | 1 | Pages to audit per site, 1 to 50. Pages after the entry page come from the site's sitemap, same host only, in sitemap order. |
 | `checkAiCrawlers` | true | Send the live requests described above. Off: only robots.txt rules are reported. |
 | `probeConfirmations` | 3 | Requests per crawler, 1 to 5. |
 | `renderCheck` | true | Compare static HTML with the page rendered in Chromium. |
@@ -169,6 +170,10 @@ piece of work. When the remaining budget does not cover the crawler check, that
 check is skipped and the finding says so. When it does not cover another page, the
 run stops and its status message says how many pages were done.
 
+A run that is restarted, because Apify moved it to another server or because you
+resurrected it, carries on where it stopped. Pages already in the dataset are not
+audited or charged again.
+
 ## Limits worth knowing
 
 - **Results are as seen from a data-center IP.** The Actor runs on Apify's servers.
@@ -183,10 +188,15 @@ run stops and its status message says how many pages were done.
   number of blocked attempts is always in the evidence.
 - **Sitemap pages only.** Extra pages come from the sitemap. Links are not followed,
   and a site without a sitemap gets its entry page only.
-- **Each page is fetched twice** (once for the content checks, once for the on-page
-  tags), plus one robots.txt and one sitemap fetch per site.
+- **Requests per page.** Each page is fetched once as a browser, and robots.txt and
+  the sitemap once per site. The live crawler requests come on top, for the entry
+  page only.
+- **Size and time.** A response is read up to 5 MB. A request that has not finished
+  after twice the timeout is abandoned, and a site that stalls on every request
+  has its page stopped with an error row instead of holding up the run.
 - **Public addresses only.** URLs that point at private, loopback or link-local
-  addresses are refused, including when a public page redirects to one.
+  addresses are refused, including when a public page redirects to one or when the
+  hostname's DNS answer changes after it was checked.
 - **Not measured:** Core Web Vitals, backlinks, rankings, or whether an AI assistant
   actually cites the page.
 

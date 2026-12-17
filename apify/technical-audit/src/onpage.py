@@ -12,8 +12,9 @@ numbers come from the skill's `audit.py`, which stays the single source for them
 from __future__ import annotations
 
 import re
+import unicodedata
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 # A noindex aimed at one of these applies to a search engine most sites care about.
 # A noindex aimed at some other named crawler is kept in the raw values but does not
@@ -30,19 +31,71 @@ _AGENT = re.compile(r"^[a-z0-9_-]+$")
 _LINK_HEADER = re.compile(r"<([^>]+)>([^<]*)")
 _REL_CANONICAL = re.compile(r"""rel\s*=\s*["']?[^"';]*\bcanonical\b""", re.IGNORECASE)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+# What a path or a query may hold as it is; everything else gets percent-encoded.
+_PATH_SAFE = "/:@!$&'()*+,;=%-._~"
+_QUERY_SAFE = _PATH_SAFE + "?"
 
 
 def _clean(text: str) -> str:
     return _WS.sub(" ", text.replace("\x00", "")).strip()
 
 
+def _one_spelling(text: str, safe: str) -> str:
+    """Percent-encoding written one way.
+
+    Non-ASCII characters are encoded, hex digits are capitals, and characters that
+    never needed encoding are written plainly (RFC 3986, 6.2.2). `%2F` stays as it
+    is: an encoded slash is data, not a path separator.
+    """
+    def plain(match) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char in _UNRESERVED else match.group(0).upper()
+
+    return _ESCAPE.sub(plain, quote(text, safe=safe))
+
+
+def _host_letters(host: str) -> str:
+    """A hostname in lower case with punycode labels turned back into the letters they
+    stand for, so both ways of writing an internationalised name compare equal."""
+    labels = []
+    for label in host.lower().split("."):
+        if label.startswith("xn--"):
+            try:
+                label = label[4:].encode("ascii").decode("punycode")
+            except (UnicodeError, ValueError, IndexError):
+                pass
+        labels.append(label)
+    return unicodedata.normalize("NFC", ".".join(labels))
+
+
+def _join(base: str, href: str) -> str:
+    """`href` resolved against `base`. A value that cannot be parsed stays as written:
+    it is then reported as it is, instead of ending the measurement of the page."""
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return href
+
+
+def _without_fragment(url: str) -> str:
+    try:
+        return urlunsplit(urlsplit(url)._replace(fragment=""))
+    except ValueError:
+        return url
+
+
 def comparable(url: str) -> str:
     """A URL reduced to the parts that decide whether two URLs are the same page.
 
     Scheme and host are case-insensitive, a default port is noise, an empty path is
-    the root, and a fragment never reaches the server. Path case, trailing slashes
-    below the root and the query string are left alone: servers may treat them as
-    different pages, so calling them equal would hide real canonical mistakes.
+    the root, and a fragment never reaches the server. A non-ASCII path and its
+    percent-encoded form are one page, as are an internationalised hostname and its
+    punycode form: browsers and servers send the one for the other. Path case,
+    trailing slashes below the root and the query string are left alone: servers
+    may treat them as different pages, so calling them equal would hide real
+    canonical mistakes.
     """
     try:
         parts = urlsplit(url.strip())
@@ -50,12 +103,13 @@ def comparable(url: str) -> str:
     except ValueError:
         return url.strip()
     scheme = parts.scheme.lower()
-    host = (parts.hostname or "").lower()
+    host = _host_letters(parts.hostname or "")
     if ":" in host:
         host = f"[{host}]"
     if port is not None and port != _DEFAULT_PORTS.get(scheme):
         host = f"{host}:{port}"
-    return urlunsplit((scheme, host, parts.path or "/", parts.query, ""))
+    return urlunsplit((scheme, host, _one_spelling(parts.path or "/", _PATH_SAFE),
+                       _one_spelling(parts.query, _QUERY_SAFE), ""))
 
 
 class _Collector(HTMLParser):
@@ -186,15 +240,15 @@ def _robots(metas, headers):
 
 
 def _canonicals(links, headers, url: str) -> list[str]:
-    found = [urljoin(url, link["href"]) for link in links
+    found = [_join(url, link["href"]) for link in links
              if "canonical" in link["rel"] and link["href"]]
     for name, value in headers:
         if name.lower() != "link":
             continue
         for match in _LINK_HEADER.finditer(value):
             if _REL_CANONICAL.search(match.group(2)) and match.group(1).strip():
-                found.append(urljoin(url, match.group(1).strip()))
-    return [urlunsplit(urlsplit(u)._replace(fragment="")) for u in found]
+                found.append(_join(url, match.group(1).strip()))
+    return [_without_fragment(u) for u in found]
 
 
 def analyze(html: str, *, url: str, status: int, headers: list[tuple[str, str]],
@@ -223,7 +277,7 @@ def analyze(html: str, *, url: str, status: int, headers: list[tuple[str, str]],
     else:
         canonical_status = "self" if distinct[0] == comparable(url) else "other"
 
-    hreflang = [{"lang": link["hreflang"], "href": urljoin(url, link["href"])}
+    hreflang = [{"lang": link["hreflang"], "href": _join(url, link["href"])}
                 for link in col.links
                 if "alternate" in link["rel"] and link["hreflang"] and link["href"]]
     self_reference = (any(comparable(h["href"]) == comparable(url) for h in hreflang)

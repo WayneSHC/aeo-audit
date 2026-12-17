@@ -15,9 +15,14 @@ Publishing is done by hand, from the output folder, with the Apify CLI
 because nothing in this folder can set them:
 
 - Pricing model: pay per event, with two events whose names must match
-  `src/actor_run.py` exactly: `page-audited` and `ai-crawler-check`.
+  `src/actor_run.py` exactly: `page-audited` and `ai-crawler-check`. A run on the
+  platform refuses to start when `page-audited` has no price, because an event the
+  platform does not know is simply not charged. `ai-crawler-check` is not checked
+  that way: left out, the live crawler requests are done at no charge.
 - Leave the built-in per-dataset-item event unpriced. Rows for pages that could
   not be audited are written without a charge, and that event would charge them.
+- Give the Actor a default run timeout that fits its largest input. A hundred
+  sites with the live crawler requests on take several hours.
 """
 
 from __future__ import annotations
@@ -41,8 +46,10 @@ SHARED = {
     "LICENSE": ROOT / "LICENSE",
 }
 # Left behind by running the Actor locally, or by tools; never part of a build.
-SKIP_DIRS = {"__pycache__", "storage", "apify_storage", ".venv", "node_modules"}
-SKIP_FILES = {".DS_Store"}
+SKIP_DIRS = {"__pycache__", "storage", "apify_storage", "node_modules"}
+# Hidden files and folders stay out: that is where a `.env` with an API token, an
+# editor's settings or a `.git` folder would be. These are the only exceptions.
+KEEP_HIDDEN = {".actor", ".dockerignore"}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
 
 
@@ -56,7 +63,9 @@ def _own_files() -> dict[str, Path]:
         rel = path.relative_to(ACTOR)
         if not path.is_file() or SKIP_DIRS.intersection(rel.parts):
             continue
-        if path.name in SKIP_FILES or path.suffix in SKIP_SUFFIXES:
+        if any(part.startswith(".") and part not in KEEP_HIDDEN for part in rel.parts):
+            continue
+        if path.suffix in SKIP_SUFFIXES:
             continue
         found[rel.as_posix()] = path
     return found

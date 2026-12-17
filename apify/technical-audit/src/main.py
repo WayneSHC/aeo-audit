@@ -21,9 +21,10 @@ import runner  # noqa: E402
 
 async def main() -> None:
     async with Actor:
-        hosts = actor_run.allow_hosts_from_env(os.environ, at_home=Actor.is_at_home())
+        at_home = Actor.is_at_home()
+        hosts = actor_run.allow_hosts_from_env(os.environ, at_home=at_home)
         await actor_run.run(Actor, await Actor.get_input() or {},
-                            audit_site=runner.audit_site, allow_hosts=hosts)
+                            audit_site=runner.audit_site, allow_hosts=hosts, at_home=at_home)
 
 
 if __name__ == "__main__":

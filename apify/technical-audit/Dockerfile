@@ -2,7 +2,8 @@
 # The tag pins Python and Playwright together; change both on purpose, not by drift.
 FROM apify/actor-python-playwright:3.13-1.66.0
 
-# The image creates this user so Chromium can keep its sandbox on.
+# The unprivileged user the image provides. Playwright starts Chromium without
+# Chromium's own sandbox, so not running as root is the containment there is.
 USER myuser
 
 # Dependencies first, so a source-only change does not reinstall them.

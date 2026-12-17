@@ -26,6 +26,7 @@ NO_FILTER = ("The outbound connection filter could not be started, so the page w
              "not rendered.")
 LEFT_PUBLIC = ("The page sent the browser to a non-public address, so the rendered "
                "result was discarded.")
+NOT_LOADED = "The page could not be loaded in the browser."
 EXIT_NO_BROWSER = 2
 
 
@@ -98,6 +99,20 @@ class Extras:
             landed = urlsplit(str(data.get("final_url") or url)).hostname or ""
             if self._proxy.was_blocked(landed):
                 return {"available": False, "reason": LEFT_PUBLIC}
+        final = str(data.get("final_url") or "")
+        if final and urlsplit(final).scheme not in ("http", "https"):
+            # The browser ended on its own error page or a blank one, not on a web
+            # page. Reported as measured, that would read as "the page is empty".
+            asked = urlsplit(url).hostname or ""
+            refused = self._proxy is not None and self._proxy.was_blocked(asked)
+            return {"available": False, "reason": LEFT_PUBLIC if refused else NOT_LOADED}
+        status = data.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
+            # An error page or a bot challenge is not the page; comparing it with the
+            # HTML would report a render gap that says nothing about the site.
+            return {"available": False,
+                    "reason": f"The browser received HTTP {status} for this page, so there "
+                              "was no rendered version to compare."}
         return {"available": True, **data}
 
     def fetch_crux(self, url: str, api_key: str | None, timeout: float) -> dict:

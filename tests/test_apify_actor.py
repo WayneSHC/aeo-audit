@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import gzip
 import hashlib
 import http.client
 import importlib
@@ -21,14 +22,17 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
+import zlib
 from decimal import Decimal
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +80,15 @@ class Checker:
         else:
             self.failed.append(f"{label}\n      沒有丟出 {exc_type.__name__},回傳 {got!r}")
         return None
+
+
+def attempt(c: "Checker", label: str, fn, default=None):
+    """跑一段可能丟例外的步驟。丟了就記成這一項失敗並回傳 default,後面的檢查照常進行。"""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001
+        c.true(f"{label}(執行失敗 {type(exc).__name__}: {str(exc)[:160]})", False)
+        return default
 
 
 def load(name: str):
@@ -1140,6 +1153,10 @@ def check_extras(c: Checker) -> None:
 # 執行流程(本地 fixture 伺服器,經由不需要 Apify 的 CLI)
 # --------------------------------------------------------------------------
 
+COUNTER = [0]
+COUNTER_LOCK = threading.Lock()
+
+
 def make_site_handler():
     sys.path.insert(0, str(ROOT / "tests"))
     from test_audit import FixtureHandler
@@ -1203,6 +1220,60 @@ def make_site_handler():
                         "pc.createDataChannel('x');"
                         "pc.createOffer().then(function (o) { return pc.setLocalDescription(o); });"
                         "} catch (e) {}</script></body></html>")
+                return self._send(200, "text/html; charset=utf-8", html.encode())
+            if path in ("/gz.html", "/zlib-deflate.html", "/raw-deflate.html", "/bomb"):
+                html = ("<html><head><title>壓縮</title></head><body><p>壓縮過的頁面</p>"
+                        "</body></html>").encode()
+                if path == "/bomb":
+                    # 12 MB 的同一個字,壓縮後只有十幾 KB。
+                    body, coding = gzip.compress(b"a" * 12_000_000), "gzip"
+                elif path == "/gz.html":
+                    body, coding = gzip.compress(html), "gzip"
+                elif path == "/zlib-deflate.html":
+                    body, coding = zlib.compress(html), "deflate"
+                else:
+                    raw = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+                    body, coding = raw.compress(html) + raw.flush(), "deflate"
+                return self._send(200, "text/html; charset=utf-8", body,
+                                  **{"Content-Encoding": coding})
+            if path == "/echo-accept-encoding":
+                return self._send(200, "text/plain",
+                                  (self.headers.get("Accept-Encoding") or "").encode())
+            if path == "/drip":
+                # 標頭馬上給,內容每 0.4 秒擠一個位元組,總共 12 秒。
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.4)
+                except OSError:
+                    pass
+                return None
+            if path == "/counter.html":
+                with COUNTER_LOCK:
+                    COUNTER[0] += 1
+                    n = COUNTER[0]
+                return self._send(200, "text/html; charset=utf-8",
+                                  f"<html><head><title>n{n}</title></head>"
+                                  f"<body><p>hit {n}</p></body></html>".encode())
+            if path == "/slow-for-bots.html":
+                if "aeo-audit" in (self.headers.get("User-Agent") or ""):
+                    time.sleep(0.5)
+                return self._send(200, "text/html; charset=utf-8",
+                                  (ROOT / "tests" / "fixtures" / "index.html").read_bytes())
+            if path == "/webtransport.html":
+                # WebTransport 走 QUIC(UDP),同樣不經過 HTTP 代理。
+                port = "".join(ch for ch in self.path.partition("port=")[2] if ch.isdigit())
+                html = ("<html><head><title>WebTransport</title></head><body><main>"
+                        '<p id="out">pending</p></main><script>'
+                        "document.getElementById('out').textContent = "
+                        "'wt:' + (typeof WebTransport);"
+                        "try { new WebTransport('https://127.0.0.1:" + port + "/'); }"
+                        " catch (e) {}</script></body></html>")
                 return self._send(200, "text/html; charset=utf-8", html.encode())
             if path == "/big5.html":
                 html = ('<html><head><meta http-equiv="Content-Type" content="text/html; '
@@ -1432,12 +1503,25 @@ class FakeManager:
             per_event_prices={} if self.hide_prices else dict(self.prices))
 
 
-class FakeActor:
-    """記下 Actor 被叫了什麼。refuse_push_after:第幾次計費輸出之後平台開始拒收。"""
+class Killed(BaseException):
+    """模擬容器在這一刻被平台收走:不是 Exception,程式裡沒有東西接得住它。"""
 
-    def __init__(self, manager: FakeManager, refuse_push_after: int | None = None) -> None:
+
+class FakeActor:
+    """記下 Actor 被叫了什麼。同一個物件跑第二次,就是同一次執行被重新啟動:儲存都還在。
+
+    refuse_push_after:第幾次計費輸出之後平台開始拒收。
+    kill_at:已經有這麼多列之後,下一次寫入的瞬間容器被收走。
+    fail_push_for:這些網址的結果列寫不進去(錯誤列仍然寫得進去)。
+    """
+
+    def __init__(self, manager: FakeManager, refuse_push_after: int | None = None,
+                 kill_at: int | None = None, fail_push_for=()) -> None:
         self.manager = manager
         self.refuse_push_after = refuse_push_after
+        self.kill_at = kill_at
+        self.fail_push_for = set(fail_push_for)
+        self.ops: list[tuple[str, str]] = []
         self.pushed: list[tuple[dict, str | None]] = []
         self.values: dict = {}
         self.charges: list[str] = []
@@ -1448,6 +1532,10 @@ class FakeActor:
         return self.manager
 
     async def push_data(self, data, *, charged_event_name=None):
+        if self.kill_at is not None and len(self.pushed) >= self.kill_at:
+            raise Killed()
+        if data.get("url") in self.fail_push_for and not data.get("error"):
+            raise RuntimeError("storage down")
         # 和 SDK 一樣:平台內建的「每筆資料」事件有定價時,每一筆輸出都會一起扣。
         m = self.manager
         charged = sum(1 for _, name in self.pushed if name)
@@ -1463,16 +1551,22 @@ class FakeActor:
         if item_price:
             m.counts[ITEM_EVENT] += 1
         self.pushed.append((data, charged_event_name))
+        self.ops.append(("push", data.get("url")))
         return types.SimpleNamespace(charged_count=1 if charged_event_name and m.ppe else 0,
                                      event_charge_limit_reached=False)
 
     async def charge(self, event_name, *, count=1):
         self.manager.counts[event_name] += count
         self.charges.append(event_name)
+        self.ops.append(("charge", event_name))
         return types.SimpleNamespace(charged_count=count, event_charge_limit_reached=False)
 
     async def set_value(self, key, value, **_kw):
-        self.values[key] = value
+        # 真的儲存會把值序列化;這裡也照做,存進去的東西之後不會跟著程式裡的物件變。
+        self.values[key] = json.loads(json.dumps(value))
+
+    async def get_value(self, key, *, default_value=None):
+        return self.values.get(key, default_value)
 
     async def set_status_message(self, message, **_kw):
         self.status.append(message)
@@ -1482,24 +1576,39 @@ class FakeActor:
 
 
 class FakeSite:
-    """runner.audit_site 的替身:每個起始網址照劇本吐出幾頁("ok" 或 "error")。"""
+    """runner.audit_site 的替身:每個起始網址照劇本吐出幾頁("ok"、"error"、"crash"、"surrogate")。
+
+    和真的一樣:done 是這個起始網址先前已經輸出的列數,那幾頁不再做。
+    """
 
     def __init__(self, script: dict) -> None:
         self.script = script
+        self.resumed: list[int] = []
+        self.shared: list[tuple[int, int]] = []
+        self.seen_at_start: list[set] = []
         self.started: list[str] = []
         self.audits: list[str] = []      # 真的做了稽核(有成本)的頁面
         self.probes: dict[str, bool] = {}
         self.closed: list[str] = []
         self.cfgs: list[dict] = []
 
-    def __call__(self, url, cfg, *, can_probe=None):
+    def __call__(self, url, cfg, *, can_probe=None, seen=None, sites=None, done=0):
         self.started.append(url)
+        self.resumed.append(done)
+        self.shared.append((id(seen), id(sites)))
+        self.seen_at_start.append(set(seen or ()))
         self.cfgs.append(cfg)
+        seen = set() if seen is None else seen
         try:
-            probe = bool(cfg["check_ai_crawlers"]) and (can_probe is None or bool(can_probe()))
-            self.probes[url] = probe
+            probe = False
+            if not done:
+                probe = bool(cfg["check_ai_crawlers"]) and (can_probe is None or bool(can_probe()))
+                self.probes[url] = probe
             for i, kind in enumerate(self.script[url]):
+                if i < done:
+                    continue
                 page_url = url if i == 0 else f"{url}p{i}"
+                seen.add(page_url)
                 row = {"url": page_url, "error": None, "isSiteEntry": i == 0, "rawAuditKey": None}
                 if kind == "crash":
                     raise RuntimeError("boom")
@@ -1509,7 +1618,12 @@ class FakeSite:
                     continue
                 self.audits.append(page_url)
                 live = "ok" if (probe and i == 0) else "skipped"
-                yield row, make_raw(bots=[make_bot("OAI-SearchBot", code=live)])
+                raw = make_raw(bots=[make_bot("OAI-SearchBot", code=live)])
+                if kind == "surrogate":
+                    # JSON-LD 裡寫 "\ud83d":合法的 JSON,解出來卻是不成對的代理字元。
+                    row["title"] = "half an emoji \ud83d here"
+                    raw["structured_data"]["types"] = ["\ud83d"]
+                yield row, raw
         finally:
             self.closed.append(url)
 
@@ -1568,8 +1682,8 @@ def check_actor_run(c: Checker) -> None:
     c.eq("輸出順序與計費事件", [(row["url"], event) for row, event in actor.pushed],
          [(A_URL, "page-audited"), (A_URL + "p1", None),
           (B_URL, "page-audited"), (B_URL + "p1", "page-audited")])
-    c.eq("原始稽核結果存進 key-value store", sorted(actor.values),
-         ["raw-0000", "raw-0001", "raw-0002"])
+    c.eq("原始稽核結果與進度紀錄存進 key-value store", sorted(actor.values),
+         ["AUDIT-STATE", "raw-0000", "raw-0001", "raw-0002"])
     c.eq("列上的 rawAuditKey 指向它", [row["rawAuditKey"] for row, _ in actor.pushed],
          ["raw-0000", None, "raw-0001", "raw-0002"])
     c.eq("存的是完整的原始結果", actor.values["raw-0000"]["tool"], "aeo-technical-audit")
@@ -1686,14 +1800,19 @@ def tree_digest(root: Path, files: list[str]) -> list[str]:
     return [hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files]
 
 
-def run_built_actor(out: Path, actor_input: dict, **env_extra):
-    """在組裝好的資料夾裡用真的 Apify SDK 跑一次 main.py(本機儲存、計費測試模式)。"""
+def run_built_actor(out: Path, actor_input: dict, storage: Path | None = None, **env_extra):
+    """在組裝好的資料夾裡用真的 Apify SDK 跑一次 main.py(本機儲存、計費測試模式)。
+
+    給 storage 就用那個資料夾而且啟動時不清空:對同一個資料夾跑第二次,
+    就是同一次執行被平台重新啟動。
+    """
     with tempfile.TemporaryDirectory() as tmp:
-        storage = Path(tmp)
+        storage = Path(tmp) if storage is None else storage
         store = storage / "key_value_stores" / "default"
-        store.mkdir(parents=True)
+        store.mkdir(parents=True, exist_ok=True)
         (store / "INPUT.json").write_text(json.dumps(actor_input), encoding="utf-8")
         env = {**os.environ, "ACTOR_TEST_PAY_PER_EVENT": "true",
+               "APIFY_PURGE_ON_START": "false", "CRAWLEE_PURGE_ON_START": "false",
                "AEO_ACTOR_ALLOW_HOSTS": "127.0.0.1",
                "APIFY_LOCAL_STORAGE_DIR": str(storage), "CRAWLEE_STORAGE_DIR": str(storage),
                **env_extra}
@@ -1749,6 +1868,15 @@ def check_apify_run(c: Checker, out: Path, base: str) -> None:
          (0, [True]))
     c.eq("SDK:錯誤列不計費", (events["page-audited"], events["ai-crawler-check"], raws),
          (0, 0, {}))
+
+    # 同一次執行被重新啟動(平台搬移容器,或使用者按 Resurrect):儲存都還在。
+    with tempfile.TemporaryDirectory() as keep:
+        again = {"urls": [f"{base}/index.html"], "maxPagesPerSite": 2, **quick}
+        run_built_actor(out, again, storage=Path(keep))
+        proc, rows, raws, events = run_built_actor(out, again, storage=Path(keep))
+        c.eq("SDK:跑完的執行被重新啟動,不重做也不重複收費",
+             (proc.returncode, len(rows), events["page-audited"], events["ai-crawler-check"]),
+             (0, 2, 2, 1))
 
     proc, rows, raws, events = run_built_actor(out, {"urls": []})
     c.eq("SDK:輸入不合法時以失敗結束、沒有輸出", (proc.returncode != 0, rows), (True, []))
@@ -1897,6 +2025,657 @@ def check_build(c: Checker) -> None:
             srv.shutdown()
 
 
+# --------------------------------------------------------------------------
+# 整體審查之後補的檢查
+# --------------------------------------------------------------------------
+
+def check_same_page(c: Checker) -> None:
+    m = load("onpage")
+
+    def same(a: str, b: str) -> bool:
+        return m.comparable(a) == m.comparable(b)
+
+    c.true("非 ASCII 路徑:原樣與百分比編碼是同一頁",
+           same("https://example.com/產品/", "https://example.com/%E7%94%A2%E5%93%81/"))
+    c.true("百分比編碼的大小寫不影響",
+           same("https://example.com/%e7%94%a2", "https://example.com/%E7%94%A2"))
+    c.true("不需要編碼的字元編了也一樣",
+           same("https://example.com/%7Euser", "https://example.com/~user"))
+    c.true("中文網域與它的 punycode 是同一個主機",
+           same("https://中文.tw/", "https://xn--fiq228c.tw/"))
+    c.true("ß 的網域與它的 punycode 是同一個主機",
+           same("https://straße.example/", "https://xn--strae-oqa.example/"))
+    c.false("ß 與 ss 是兩個網域", same("https://straße.example/", "https://strasse.example/"))
+    c.false("路徑大小寫仍然視為不同頁", same("https://example.com/A", "https://example.com/a"))
+    c.false("編碼過的斜線不是路徑分隔",
+            same("https://example.com/a%2Fb", "https://example.com/a/b"))
+    c.true("查詢字串的非 ASCII 字元同樣處理",
+           same("https://example.com/s?q=茶", "https://example.com/s?q=%E8%8C%B6"))
+    c.false("查詢字串不同就是不同頁",
+            same("https://example.com/s?q=a", "https://example.com/s?q=b"))
+
+    served = "https://shop.example/%E7%94%A2%E5%93%81/%E8%97%8D%E8%89%B2"
+    r = analyze(m, page('<link rel="canonical" href="https://shop.example/產品/藍色">'),
+                url=served)
+    c.eq("中文路徑的 canonical 指向自己", r["canonical_status"], "self")
+    r = analyze(m, page('<link rel="canonical" href="/%e7%94%a2%e5%93%81/%e8%97%8d%e8%89%b2">'),
+                url=served)
+    c.eq("小寫百分比編碼的 canonical 指向自己", r["canonical_status"], "self")
+    r = analyze(m, page('<link rel="alternate" hreflang="zh-TW" '
+                        'href="https://shop.example/產品/藍色">'), url=served)
+    c.eq("中文路徑的 hreflang 自我參照", r["hreflang_self_reference"], True)
+
+    # 寫壞的網址不能讓整頁的量測失敗。
+    bad = attempt(c, "壞掉的 canonical", lambda: analyze(
+        m, page('<link rel="canonical" href="https://[domain]/page">')), {})
+    c.eq("壞掉的 canonical:判為沒有指向自己", bad.get("canonical_status"), "other")
+    c.true("壞掉的值原樣留在結果裡", "[domain]" in (bad.get("canonical") or ""))
+    hl = attempt(c, "壞掉的 hreflang", lambda: analyze(
+        m, page('<link rel="alternate" hreflang="en" href="https://[x]/en">')), {})
+    c.eq("壞掉的 hreflang:不算自我參照", hl.get("hreflang_self_reference"), False)
+    hdr = attempt(c, "壞掉的 Link 標頭", lambda: analyze(
+        m, page(), headers=[("Link", '<https://[domain]/p>; rel="canonical"')]), {})
+    c.eq("壞掉的 Link 標頭:判為沒有指向自己", hdr.get("canonical_status"), "other")
+
+
+def check_findings_claims(c: Checker) -> None:
+    m = load("findings")
+    facts = analyze(load("onpage"), FULL_PAGE)
+
+    def find(raw, check):
+        row = m.build_row(PAGE_URL, raw, facts, SITEMAP_OK, is_site_entry=True,
+                          render_requested=True, ai_check_requested=True)
+        return next(f for f in row["findings"] if f["check"] == check)
+
+    shell = {"main_chars": 40, "sentence_count": 1, "state": "empty", "likely_js_shell": True,
+             "js_app_signals": ["#root"], "script_count": 9}
+    gap = {"measured": True, "rendered_sentence_count": 40, "sentences_missing_from_static": 30,
+           "sentence_coverage": 0.25}
+    texts = [find(make_raw(static_content=shell), "content.static_main")["message"],
+             find(make_raw(static_content={**shell, "main_chars": 300, "state": "thin"}),
+                  "content.static_main")["message"],
+             find(make_raw(render_gap=gap), "content.render_gap")["message"]]
+    c.eq("三則結論都在講 JavaScript", ["JavaScript" in t for t in texts], [True, True, True])
+    c.false("不說所有 AI 爬蟲都不執行 JavaScript",
+            any(re.search(r"(?<!Most )AI crawlers do not run JavaScript", t) for t in texts))
+    c.true("說的是多數", all("Most AI crawlers do not run JavaScript" in t for t in texts))
+
+    def declared(status, error=None):
+        return find(make_raw(robots_txt={"status": status, "error": error},
+                             robots_txt_present=status == 200), "robots.declared")
+
+    c.eq("robots.txt 伺服器錯誤:宣告層標為未量測", declared(503)["severity"], "not_measured")
+    c.eq("robots.txt 連不上:宣告層標為未量測",
+         declared(None, "ConnectTimeout")["severity"], "not_measured")
+    c.eq("robots.txt 被限流:宣告層標為未量測", declared(429)["severity"], "not_measured")
+    c.eq("沒有 robots.txt(404):沒有規則,通過", declared(404)["severity"], "pass")
+    c.true("未量測的說明提到狀態碼", "503" in declared(503)["message"])
+    c.false("讀不到時不說沒有任何 bot 被擋",
+            "no AI crawler is disallowed" in declared(503)["message"])
+    c.false("未量測的說明是英文", CJK_RE.search(declared(None, "逾時")["message"]))
+
+
+FAKE_PROBE_STATUS = """
+import json, sys
+mode, url = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "http-403": {"main_text": "Access denied by the firewall.", "final_url": url, "status": 403},
+    "http-200": {"main_text": "hello", "final_url": url, "status": 200},
+    "no-status": {"main_text": "partly loaded", "final_url": url, "status": None},
+    "error-page": {"main_text": "", "final_url": "chrome-error://chromewebdata/", "status": None},
+    "blank": {"main_text": "", "final_url": "about:blank", "status": None},
+}[mode]))
+"""
+
+
+def check_extras_main_document(c: Checker) -> None:
+    m = load("actor_extras")
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = Path(tmp) / "fake_probe.py"
+        fake.write_text(FAKE_PROBE_STATUS, encoding="utf-8")
+
+        def run(mode, **kw):
+            return m.Extras([sys.executable, str(fake), mode], **kw).run_render_probe(
+                "https://a.com/x", 12.0)
+
+        c.eq("瀏覽器拿到 200:照常比對", run("http-200")["available"], True)
+        denied = run("http-403")
+        c.eq("瀏覽器拿到 403:不拿擋人的頁面去比對", denied["available"], False)
+        c.true("原因點名狀態碼", "403" in denied.get("reason", ""))
+        c.false("擋人的頁面沒有留在結果裡", "Access denied" in json.dumps(denied))
+        c.eq("載入逾時但已經在頁面上:照常比對當下的內容", run("no-status")["available"], True)
+        for mode in ("error-page", "blank"):
+            r = run(mode)
+            c.eq(f"{mode}:瀏覽器沒有停在網頁上,不比對", r["available"], False)
+            c.true(f"{mode}:原因是英文", r.get("reason") and not CJK_RE.search(r["reason"]))
+        blocked = run("error-page", proxy=FakeProxy(blocked={"a.com"}))
+        c.true("是代理擋下主文件時,原因是位址不公開", "non-public" in blocked.get("reason", ""))
+
+
+NET_PROBE = r'''
+import json, sys, time
+src, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, src)
+import httpx
+import runner          # 先載入:它把 skill 的腳本目錄放進搜尋路徑,audit 才找得到
+import actor_input, audit, egress_proxy, netguard, onpage
+
+out = {}
+port = base.rsplit(":", 1)[1]
+
+
+def record(name, fn):
+    try:
+        out[name] = fn()
+    except Exception as exc:
+        out[name] = {"error": type(exc).__name__, "message": str(exc)[:200]}
+
+
+def clients(guard):
+    proxy = egress_proxy.EgressProxy(guard)
+    net = runner.Net(guard, proxy)
+    return net.Client, proxy.stop, net
+
+
+def get(guard, url, timeout=5.0):
+    Client, stop, _ = clients(guard)
+    started = time.monotonic()
+    try:
+        with Client(timeout=timeout, follow_redirects=True) as c:
+            try:
+                r = c.get(url)
+                return {"status": r.status_code, "bytes": len(r.content), "text": r.text[:300],
+                        "url": str(r.url), "hops": len(r.history),
+                        "secs": round(time.monotonic() - started, 2)}
+            except Exception as exc:
+                return {"error": type(exc).__name__, "message": str(exc)[:200],
+                        "blocked": isinstance(exc, netguard.BlockedAddress),
+                        "timeout": isinstance(exc, httpx.TimeoutException),
+                        "secs": round(time.monotonic() - started, 2)}
+    finally:
+        stop()
+
+
+def local():
+    return netguard.Guard(allow_hosts=["127.0.0.1"])
+
+
+def wire_host():
+    calls = []
+
+    def resolver(host):
+        calls.append(host)
+        return []
+    result = get(netguard.Guard(resolver=resolver), "http://xn--strae-oqa.example/")
+    return {"looked_up": sorted(set(calls)), **result}
+
+
+class Rebinding:
+    """第一次回答公開位址(請求前的檢查看到的),之後回答內部位址(連線時看到的)。"""
+    allow_hosts = frozenset()
+
+    def __init__(self):
+        self.asked = 0
+
+    def addresses(self, host):
+        self.asked += 1
+        if self.asked == 1:
+            return ["93.184.216.34"]
+        raise netguard.BlockedAddress(f"{host} resolves to a non-public address (10.0.0.5).")
+
+    def check(self, host):
+        self.addresses(host)
+
+
+record("wire_host", wire_host)
+record("pinned", lambda: get(
+    netguard.Guard(allow_hosts=["pinned.example"], resolver=lambda host: ["127.0.0.1"]),
+    f"http://pinned.example:{port}/index.html"))
+record("rebinding_http", lambda: get(Rebinding(), "http://rebind.example/", timeout=3.0))
+record("rebinding_https", lambda: get(Rebinding(), "https://rebind.example/", timeout=3.0))
+record("escape", lambda: get(local(), base + "/escape"))
+record("redirect", lambda: get(local(), base + "/moved"))
+record("bomb", lambda: get(local(), base + "/bomb"))
+record("gzip", lambda: get(local(), base + "/gz.html"))
+record("zlib_deflate", lambda: get(local(), base + "/zlib-deflate.html"))
+record("raw_deflate", lambda: get(local(), base + "/raw-deflate.html"))
+record("accept_encoding", lambda: get(local(), base + "/echo-accept-encoding"))
+record("drip", lambda: get(local(), base + "/drip", timeout=1.0))
+
+
+def budget():
+    Client, stop, net = clients(local())
+    try:
+        with Client(timeout=5.0) as c:
+            net.budget.start(0.0)
+            try:
+                c.get(base + "/index.html")
+                first = "no error"
+            except Exception as exc:
+                first = type(exc).__name__
+            tripped = net.budget.tripped
+            net.budget.start(1.0)
+            started = time.monotonic()
+            try:
+                c.get(base + "/drip")
+                second = "no error"
+            except Exception as exc:
+                second = type(exc).__name__
+            took = round(time.monotonic() - started, 2)
+            net.budget.clear()
+            return {"first": first, "tripped": tripped, "second": second, "second_secs": took,
+                    "is_http_error": issubclass(runner.OverBudget, httpx.HTTPError),
+                    "after_clear": c.get(base + "/index.html").status_code}
+    finally:
+        stop()
+
+
+def replay():
+    Client, stop, net = clients(local())
+    browser = {"User-Agent": audit.BROWSER_UA}
+    bot = {"User-Agent": "GPTBot" + audit.AUDIT_UA_SUFFIX}
+    try:
+        with Client(timeout=5.0, headers=browser) as a, Client(timeout=5.0, headers=browser) as b, \
+                Client(timeout=5.0, headers=bot) as crawler:
+            one = a.get(base + "/counter.html").text
+            two = b.get(base + "/counter.html").text
+            three = crawler.get(base + "/counter.html").text
+            four = crawler.get(base + "/counter.html").text
+            return {"same_for_browser": one == two,
+                    "bot_fetches_again": len({one, three, four}) == 3}
+    finally:
+        stop()
+
+
+def cfg(**over):
+    made = actor_input.normalise_input(
+        {"urls": [base + "/index.html"], "checkAiCrawlers": False, "renderCheck": False, **over},
+        allow_private=True)
+    made["allow_hosts"] = frozenset({"127.0.0.1"})
+    return made
+
+
+def resume():
+    start = base + "/index.html"
+    seen = {onpage.comparable(start), onpage.comparable(base + "/short.html")}
+    sites = {base: onpage.comparable(start)}
+    rows = list(runner.audit_site(start, cfg(maxPagesPerSite=4), seen=seen, sites=sites, done=2))
+    return {"urls": [row["url"].replace(base, "") for row, _ in rows],
+            "entry": [row["isSiteEntry"] for row, _ in rows],
+            "errors": [bool(row["error"]) for row, _ in rows]}
+
+
+def slow_probe():
+    # 把時間額度調到一秒以內,不必真的等上幾分鐘。
+    runner.PROBE_SECS_PER_REQUEST = 0.01
+    runner.PAGE_AUDIT_TIMEOUTS = 0.1
+    url = base + "/slow-for-bots.html"
+    started = time.monotonic()
+    rows = list(runner.audit_site(url, cfg(urls=[url], checkAiCrawlers=True,
+                                           probeConfirmations=1, timeoutSecs=5)))
+    row, raw = rows[0]
+    return {"rows": len(rows), "error": row["error"], "raw_is_none": raw is None,
+            "secs": round(time.monotonic() - started, 1)}
+
+
+record("budget", budget)
+record("replay", replay)
+record("resume", resume)
+record("slow_probe", slow_probe)
+print(json.dumps(out))
+'''
+
+
+def run_net_probe(base: str):
+    """在裝了 httpx 的環境裡直接操作 runner 的連線層,回報觀察到的結果。
+
+    多裝一個 brotli:Apify SDK 會帶進這個套件,而它一裝上 httpx 就會多宣告一種
+    沒有上限可控的壓縮格式。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "net_probe.py"
+        script.write_text(NET_PROBE, encoding="utf-8")
+        proc = subprocess.run(
+            ["uv", "run", "--no-project", "--quiet", "--with", "httpx", "--with", "protego",
+             "--with", "beautifulsoup4", "--with", "brotli", "python", str(script), str(SRC), base],
+            capture_output=True, text=True, timeout=600)
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    return proc, (json.loads(lines[-1]) if proc.returncode == 0 and lines else {})
+
+
+def check_requests(c: Checker) -> None:
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_site_handler())
+    except PermissionError as exc:
+        c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        proc, got = run_net_probe(f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
+    c.eq("探測腳本執行成功", proc.returncode, 0)
+    if proc.returncode != 0:
+        c.true("stderr:" + proc.stderr[-600:], False)
+        return
+
+    def g(name: str) -> dict:
+        value = got.get(name)
+        return value if isinstance(value, dict) else {}
+
+    # --- 連到哪裡 ---
+    c.eq("位址檢查查的是實際送出的主機名稱", g("wire_host").get("looked_up"),
+         ["xn--strae-oqa.example"])
+    c.true("查不到位址的主機不連線", g("wire_host").get("blocked"))
+    c.eq("連線連到檢查過的位址,不再另外解析名稱", g("pinned").get("status"), 200)
+    c.true("檢查之後位址變成內部的(DNS rebinding):http 被擋下",
+           g("rebinding_http").get("blocked"))
+    c.true("檢查之後位址變成內部的(DNS rebinding):https 被擋下",
+           g("rebinding_https").get("blocked"))
+    c.true("轉址到內部位址在連線前擋下", g("escape").get("blocked"))
+    redirect = g("redirect")
+    c.eq("轉址照常跟隨", (redirect.get("status"), redirect.get("hops"),
+                     str(redirect.get("url", "")).endswith("/index.html")), (200, 1, True))
+    # --- 讀多少、等多久 ---
+    c.eq("解壓縮後超過上限的回應被截斷", g("bomb").get("bytes"), 5_000_001)
+    for name, label in (("gzip", "gzip"), ("zlib_deflate", "deflate(zlib 包裝)"),
+                        ("raw_deflate", "deflate(不帶包裝)")):
+        c.true(f"{label}的內容照常讀到", "壓縮過的頁面" in g(name).get("text", ""))
+    c.eq("只宣告有上限可控的壓縮格式", g("accept_encoding").get("text"), "gzip, deflate")
+    c.true("一點一點擠出來的回應在總時限內放棄",
+           g("drip").get("timeout") and g("drip").get("secs", 99) < 6)
+    budget = g("budget")
+    c.eq("時間額度用完後不再發請求", (budget.get("first"), budget.get("tripped")),
+         ("OverBudget", True))
+    c.true("額度在請求途中用完也會停",
+           budget.get("second") == "OverBudget" and budget.get("second_secs", 99) < 4)
+    c.eq("額度用完不是 httpx 的錯誤(不會被當成爬蟲被擋)", budget.get("is_http_error"), False)
+    c.eq("清掉額度後照常請求", budget.get("after_clear"), 200)
+    c.eq("同一頁以瀏覽器身分只抓一次,bot 身分照常重抓",
+         (g("replay").get("same_for_browser"), g("replay").get("bot_fetches_again")),
+         (True, True))
+    # --- 接著跑、跑太久 ---
+    c.eq("中斷後接著跑:只做還沒輸出的頁面", got.get("resume"),
+         {"urls": ["/csr.html", "/file.pdf"], "entry": [False, False], "errors": [False, True]})
+    slow = g("slow_probe")
+    c.eq("實測拖太久:輸出一列不計費的錯誤", (slow.get("rows"), slow.get("raw_is_none")), (1, True))
+    c.true("錯誤說明是時間用完", "time allowed" in (slow.get("error") or ""))
+    c.true("沒有等到全部請求做完", slow.get("secs", 99) < 8)
+
+
+def make_dup_handler():
+    """第二個 fixture 站:sitemap 裡有轉回首頁的網址、寫壞的 canonical,robots.txt 有一行寫壞的 Sitemap。"""
+    hits: collections.Counter = collections.Counter()
+    filler = "This page has enough plain sentences to count as real content. " * 12
+
+    def html(title: str, head: str = "") -> bytes:
+        return (f'<html lang="en"><head><title>{title}</title>{head}</head><body><main>'
+                f"<h1>{title}</h1><p>{filler}</p></main></body></html>").encode()
+
+    class DupHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def _send(self, status: int, ctype: str, body: bytes, **headers) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            base = f"http://{self.headers.get('Host')}"
+            path = self.path.split("?")[0]
+            bot = "aeo-audit" in (self.headers.get("User-Agent") or "")
+            hits[(path, "bot" if bot else "browser")] += 1
+            if path == "/robots.txt":
+                return self._send(200, "text/plain", (
+                    "User-agent: *\nAllow: /\n"
+                    "Sitemap: http://127.0.0.1:abc/broken.xml\n"
+                    f"Sitemap: {base}/sitemap.xml\n").encode())
+            if path == "/sitemap.xml":
+                return self._send(200, "application/xml", urlset(
+                    f"{base}/alias", f"{base}/a.html", f"{base}/bad-canonical.html",
+                    f"{base}/b.html"))
+            if path == "/alias":
+                return self._send(302, "text/plain", b"", Location="/")
+            if path == "/bad-canonical.html":
+                return self._send(200, "text/html; charset=utf-8", html(
+                    "Bad canonical", '<link rel="canonical" href="https://[domain]/page">'))
+            if path in ("/", "/a.html", "/b.html", "/c.html"):
+                return self._send(200, "text/html; charset=utf-8", html("Page " + path))
+            return self._send(404, "text/plain", b"not found")
+
+    return DupHandler, hits
+
+
+def check_runner_sites(c: Checker) -> None:
+    handler, hits = make_dup_handler()
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    except PermissionError as exc:
+        c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    local = ["--allow-host", "127.0.0.1"]
+    try:
+        # --- sitemap 裡換了寫法的同一頁、寫壞的網址 ---
+        proc, rows = run_cli([f"{base}/", "--max-pages", "4", "--no-ai-check", "--no-render",
+                              *local])
+        c.eq("執行成功", proc.returncode, 0)
+        if proc.returncode != 0:
+            c.true("stderr:" + proc.stderr[-500:], False)
+        c.eq("轉回首頁的網址不算新的一頁,也不佔名額",
+             [r["url"].replace(base, "") for r in rows],
+             ["/", "/a.html", "/bad-canonical.html", "/b.html"])
+        c.eq("robots.txt 裡寫壞的 Sitemap 與頁面裡寫壞的 canonical 都不讓稽核失敗",
+             [r["error"] for r in rows], [None] * len(rows))
+        broken = next((r for r in rows if r["url"].endswith("/bad-canonical.html")), None)
+        c.eq("寫壞的 canonical 有一則結論", broken and severity_of(broken, "indexing.canonical"),
+             "issue")
+        c.eq("同一頁以瀏覽器身分只抓一次", hits[("/a.html", "browser")], 1)
+        c.eq("robots.txt 每個網站只抓一次", hits[("/robots.txt", "browser")], 1)
+
+        # --- 同一個網站列了好幾個網址 ---
+        hits.clear()
+        proc, rows = run_cli([f"{base}/", f"{base}/a.html", f"{base}/c.html", "--max-pages", "2",
+                              "--confirm", "1", "--no-render", *local])
+        c.eq("同站多個網址:執行成功", proc.returncode, 0)
+        c.eq("已經稽核過的頁面不再出一列,沒稽核過的照出",
+             [r["url"].replace(base, "") for r in rows], ["/", "/a.html", "/c.html"])
+        c.eq("同一個網站只有一個第一頁", [r["isSiteEntry"] for r in rows], [True, False, False])
+        c.eq("AI 爬蟲實測的結論只出現一次",
+             sum(1 for r in rows for f in r["findings"] if f["check"] == "site.ai_crawlers_live"),
+             1)
+        c.eq("只對第一頁發出 AI 爬蟲的請求",
+             sorted({path for (path, kind) in hits if kind == "bot"}), ["/"])
+    finally:
+        srv.shutdown()
+
+
+def check_actor_restart(c: Checker) -> None:
+    m = load("actor_run")
+
+    def run(actor, raw_input, site, **kw):
+        return asyncio.run(m.run(actor, raw_input, audit_site=site, **kw))
+
+    both = {"urls": [A_URL, B_URL], "maxPagesPerSite": 3}
+    script = {A_URL: ["ok", "ok", "ok"], B_URL: ["ok", "error"]}
+
+    # --- 一次跑完的對照組 ---
+    whole = FakeActor(FakeManager(PRICES))
+    site = FakeSite(script)
+    whole_summary = run(whole, both, site)
+    c.eq("整次執行共用同一份已稽核清單", len(set(site.shared)), 1)
+    c.false("而且真的有傳", site.shared[0] == (id(None), id(None)))
+
+    # --- 第三列寫入的瞬間容器被收走,然後同一次執行被重新啟動 ---
+    actor = FakeActor(FakeManager(PRICES), kill_at=2)
+    died = False
+    try:
+        run(actor, both, FakeSite(script))
+    except Killed:
+        died = True
+    c.eq("第一次執行在第三列之前中斷", (died, len(actor.pushed)), (True, 2))
+    actor.kill_at = None
+    second = FakeSite(script)
+    summary = attempt(c, "重新啟動後的執行", lambda: run(actor, both, second))
+    c.eq("重新啟動後輸出的列和一次跑完的一樣,沒有重複",
+         [d["url"] for d, _ in actor.pushed], [d["url"] for d, _ in whole.pushed])
+    c.eq("每一頁只收一次", actor.manager.counts["page-audited"], 4)
+    c.eq("每個網站的實測只收一次", actor.manager.counts["ai-crawler-check"], 2)
+    c.eq("沒有重做已經輸出的頁面", second.audits, [f"{A_URL}p2", B_URL])
+    c.eq("從中斷的網站接著跑,並告知已經輸出幾列",
+         list(zip(second.started, second.resumed)), [(A_URL, 2), (B_URL, 0)])
+    c.true("已稽核清單跟著回來",
+           bool(second.seen_at_start) and {A_URL, f"{A_URL}p1"} <= second.seen_at_start[0])
+    c.eq("原始結果的編號接著往下", sorted(k for k in actor.values if k.startswith("raw-")),
+         ["raw-0000", "raw-0001", "raw-0002", "raw-0003"])
+    c.eq("總計涵蓋中斷前後", summary, whole_summary)
+
+    # --- 已經跑完的執行又被啟動 ---
+    third = FakeSite(script)
+    again = attempt(c, "跑完之後再啟動", lambda: run(actor, both, third))
+    c.eq("跑完之後再啟動:不再稽核、不再輸出、不再收費",
+         (third.audits, len(actor.pushed), actor.manager.counts["page-audited"]), ([], 5, 4))
+    c.eq("總計不變", again, whole_summary)
+
+    # --- 輸入換了就不是同一件事 ---
+    other = FakeSite({B_URL: ["ok"]})
+    attempt(c, "換了輸入的執行", lambda: run(actor, {"urls": [B_URL]}, other))
+    c.eq("輸入不同時不沿用舊進度", other.audits, [B_URL])
+
+    # --- 寫不進去的一列 ---
+    actor = FakeActor(FakeManager(PRICES), fail_push_for={A_URL})
+    site = FakeSite({A_URL: ["ok"], B_URL: ["ok"]})
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        summary = attempt(c, "有一列寫不進去的執行",
+                          lambda: run(actor, {"urls": [A_URL, B_URL]}, site), {})
+    c.eq("一列寫不進去:記成失敗,下一個網站照常", summary,
+         {"audited": 1, "failed": 1, "stopped_at_limit": False})
+    c.eq("改寫一列不計費的錯誤",
+         [(d["url"], bool(d["error"]), event) for d, event in actor.pushed],
+         [(A_URL, True, None), (B_URL, False, "page-audited")])
+    c.eq("沒寫進去的那一列不收實測的費用", actor.charges, ["ai-crawler-check"])
+    c.true("原因寫進記錄", "storage down" in log.getvalue())
+
+    # --- 先有結果列,才收實測的費用 ---
+    actor = FakeActor(FakeManager(PRICES))
+    run(actor, {"urls": [A_URL]}, FakeSite({A_URL: ["ok"]}))
+    c.eq("先寫入結果列,再收實測的費用", actor.ops,
+         [("push", A_URL), ("charge", "ai-crawler-check")])
+
+    # --- 頁面資料裡有編不成 UTF-8 的字元 ---
+    actor = FakeActor(FakeManager(PRICES))
+    summary = attempt(c, "有壞字元的執行", lambda: run(
+        actor, {"urls": [A_URL]}, FakeSite({A_URL: ["surrogate"]})), {})
+    c.eq("壞字元的頁面照常輸出", summary, {"audited": 1, "failed": 0, "stopped_at_limit": False})
+
+    def encodable(value) -> bool:
+        try:
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+            return True
+        except UnicodeEncodeError:
+            return False
+
+    c.true("輸出的列編得成 UTF-8", bool(actor.pushed) and encodable(actor.pushed[0][0]))
+    c.true("標題其餘的字還在",
+           bool(actor.pushed) and "half an emoji" in actor.pushed[0][0].get("title", ""))
+
+    # --- 平台上忘了給頁面事件定價:寧可不做,也不要白做 ---
+    actor = FakeActor(FakeManager({"ai-crawler-check": "0.05"}))
+    site = FakeSite({A_URL: ["ok"]})
+    summary = attempt(c, "頁面事件沒有定價的執行",
+                      lambda: run(actor, {"urls": [A_URL]}, site, at_home=True), "中斷")
+    c.eq("平台上頁面事件沒有定價:不開始", (summary, site.started), (None, []))
+    c.true("失敗訊息點名事件", bool(actor.failed) and "page-audited" in actor.failed)
+    actor = FakeActor(FakeManager({}, ppe=False))
+    summary = attempt(c, "不是按事件計費的執行", lambda: run(
+        actor, {"urls": [A_URL]}, FakeSite({A_URL: ["ok"]}), at_home=True), {})
+    c.eq("平台上不是按事件計費:不檢查定價", summary and summary.get("audited"), 1)
+    actor = FakeActor(FakeManager({}))
+    summary = run(actor, {"urls": [A_URL]}, FakeSite({A_URL: ["ok"]}))
+    c.eq("不在平台上:不檢查定價", summary["audited"], 1)
+
+
+def check_build_hygiene(c: Checker) -> None:
+    b = load_build()
+    lines = [line.strip() for line in (ACTOR / "requirements.txt").read_text(
+        encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    c.eq("每個套件都釘在單一版本",
+         [line for line in lines
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+==[0-9][0-9A-Za-z.]*", line)], [])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "actor"
+        shutil.copytree(ACTOR, source)
+        (source / ".env").write_text("APIFY_TOKEN=not-a-real-token\n", encoding="utf-8")
+        (source / ".env.local").write_text("X=1\n", encoding="utf-8")
+        (source / "src" / ".secret").write_text("x\n", encoding="utf-8")
+        (source / ".git").mkdir()
+        (source / ".git" / "config").write_text("x\n", encoding="utf-8")
+        original, b.ACTOR = b.ACTOR, source
+        try:
+            files = b.build(Path(tmp) / "out")
+        finally:
+            b.ACTOR = original
+        c.eq("隱藏檔(例如放了金鑰的 .env)不進上傳資料夾",
+             [f for f in files
+              if any(part.startswith(".") and part != ".actor" for part in f.split("/"))], [])
+        c.true(".actor 的設定檔照常組裝", ".actor/actor.json" in files)
+
+
+def check_render_main_document(c: Checker) -> None:
+    if "--with-render" not in sys.argv:
+        return
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_site_handler())
+    except PermissionError as exc:
+        c.true(f"無法綁定本機連接埠({exc});這一段需要在沙箱外執行", False)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    ng, px, ex = load("netguard"), load("egress_proxy"), load("actor_extras")
+    command = ["uv", "run", "--script",
+               str(ROOT / "skills" / "aeo-technical-audit" / "scripts" / "render_probe.py")]
+
+    def render(url, allow=("127.0.0.1",), timeout=10.0):
+        proxy = px.EgressProxy(ng.Guard(allow_hosts=allow))
+        try:
+            return ex.Extras(command, proxy=proxy).run_render_probe(url, timeout)
+        finally:
+            proxy.stop()
+
+    try:
+        plain = ex.Extras(command).run_render_probe(f"{base}/csr.html", 15.0)
+        c.eq("探測回報主文件的狀態碼", plain.get("status"), 200)
+        missing = render(f"{base}/no-such-page.html")
+        c.eq("瀏覽器拿到 404:不拿錯誤頁去比對", missing["available"], False)
+        c.true("原因點名狀態碼", "404" in missing.get("reason", ""))
+        refused = render("https://10.255.255.7/", timeout=8.0)
+        c.eq("HTTPS 的主文件被代理擋下:不當成一張空白頁", refused["available"], False)
+        c.true("原因是位址不公開", "non-public" in refused.get("reason", ""))
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.bind(("127.0.0.1", 0))
+            udp.settimeout(0.5)
+            result = render(f"{base}/webtransport.html?port={udp.getsockname()[1]}")
+            try:
+                udp.recvfrom(2048)
+                leaked = True
+            except OSError:
+                leaked = False
+        c.false("經代理時 WebTransport(QUIC)沒有 UDP 封包繞過代理", leaked)
+        print("    (WebTransport 在這個瀏覽器裡是 "
+              + str(result.get("main_text", "")).strip()[:40] + ")")
+    finally:
+        srv.shutdown()
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
@@ -1908,12 +2687,23 @@ SECTIONS = [
     ("執行流程", check_runner),
     ("計費與執行控制", check_actor_run),
     ("組裝", check_build),
+    ("同一頁的不同寫法", check_same_page),
+    ("結論不超出量測", check_findings_claims),
+    ("渲染時主文件的狀態", check_extras_main_document),
+    ("請求的落點與上限", check_requests),
+    ("同一頁只稽核一次", check_runner_sites),
+    ("重新啟動與寫入失敗", check_actor_restart),
+    ("組裝的內容物", check_build_hygiene),
+    ("渲染時主文件的狀態(真的瀏覽器)", check_render_main_document),
 ]
 
 
 def main() -> int:
     c = Checker()
+    only = [arg.split("=", 1)[1] for arg in sys.argv[1:] if arg.startswith("--only=")]
     for title, fn in SECTIONS:
+        if only and not any(part in title for part in only):
+            continue
         before = len(c.failed)
         try:
             fn(c)

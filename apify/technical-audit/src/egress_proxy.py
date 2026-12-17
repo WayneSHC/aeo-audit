@@ -19,6 +19,7 @@ Standard library only. It handles what a browser sends to an HTTP proxy: CONNECT
 
 from __future__ import annotations
 
+import secrets
 import select
 import socket
 import socketserver
@@ -29,15 +30,22 @@ from netguard import BlockedAddress
 
 MAX_HEAD_BYTES = 64 * 1024
 CONNECT_TIMEOUT = 10.0
-IDLE_TIMEOUT = 60.0
+# Longer than the longest read timeout a client may be given (60 s), so that a
+# slow site is reported by the client's own timeout and not as a dropped connection.
+IDLE_TIMEOUT = 75.0
+# Carried by the replies this proxy writes itself (a refusal, a failed connection),
+# with the proxy's token as its value. A plain-HTTP client gets those replies in
+# the place of the site's answer and has no other way to tell the two apart.
+REPLY_HEADER = "X-Aeo-Egress"
 # Headers that describe the hop to the proxy, not the request to the site.
 HOP_HEADERS = frozenset({b"connection", b"proxy-connection", b"proxy-authorization",
                          b"keep-alive"})
 
 
-def _reply(sock: socket.socket, status: int, reason: str, body: str = "") -> None:
+def _reply(sock: socket.socket, token: str, status: int, reason: str, body: str = "") -> None:
     payload = body.encode("ascii", "replace")
     head = (f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\n"
+            f"{REPLY_HEADER}: {token}\r\n"
             f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n")
     try:
         sock.sendall(head.encode("ascii") + payload)
@@ -82,11 +90,13 @@ class _Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         client: socket.socket = self.request
         client.settimeout(IDLE_TIMEOUT)
+        owner: EgressProxy = self.server.owner          # type: ignore[attr-defined]
+        token = owner.token
         head = b""
         try:
             while b"\r\n\r\n" not in head:
                 if len(head) > MAX_HEAD_BYTES:
-                    return _reply(client, 431, "Request Header Fields Too Large")
+                    return _reply(client, token, 431, "Request Header Fields Too Large")
                 chunk = client.recv(65536)
                 if not chunk:
                     return None
@@ -100,15 +110,14 @@ class _Handler(socketserver.BaseRequestHandler):
             method, target, version = lines[0].split(b" ", 2)
             host, port, first_bytes = _plan(method, target, version, lines[1:], rest)
         except (ValueError, UnicodeError):
-            return _reply(client, 400, "Bad Request", "This proxy accepts CONNECT and "
-                                                      "absolute http:// requests only.")
+            return _reply(client, token, 400, "Bad Request",
+                          "This proxy accepts CONNECT and absolute http:// requests only.")
 
-        owner: EgressProxy = self.server.owner          # type: ignore[attr-defined]
         try:
             addresses = owner.guard.addresses(host)
         except BlockedAddress as exc:
             owner.note_blocked(host)
-            return _reply(client, 403, "Forbidden", str(exc))
+            return _reply(client, token, 403, "Forbidden", str(exc))
 
         upstream = None
         for address in addresses:
@@ -118,7 +127,7 @@ class _Handler(socketserver.BaseRequestHandler):
             except OSError:
                 continue
         if upstream is None:
-            return _reply(client, 502, "Bad Gateway", f"Could not connect to {host}.")
+            return _reply(client, token, 502, "Bad Gateway", f"Could not connect to {host}.")
         with upstream:
             try:
                 upstream.settimeout(IDLE_TIMEOUT)
@@ -143,6 +152,7 @@ class EgressProxy:
 
     def __init__(self, guard) -> None:
         self.guard = guard
+        self.token = secrets.token_hex(8)       # unguessable, so a site cannot forge a reply
         self._server: _Server | None = None
         self._blocked: set[str] = set()
         self._lock = threading.Lock()

@@ -6,7 +6,7 @@
         "urls": {
             "title": "Pages to audit",
             "type": "array",
-            "description": "One URL per line. Each URL is treated as the entry page of its site: robots.txt, the sitemap and the live AI-crawler requests are checked once for it. Public http and https addresses only.",
+            "description": "One URL per line. The first URL of each site is treated as that site's entry page: robots.txt, the sitemap and the live AI-crawler requests are checked once for it. Further URLs of the same site are audited as single pages, and no page is audited twice. Public http and https addresses only.",
             "editor": "stringList",
             "prefill": ["https://example.com"],
             "minItems": 1,
@@ -16,7 +16,7 @@
         "maxPagesPerSite": {
             "title": "Pages per site",
             "type": "integer",
-            "description": "How many pages to audit for each URL above. With 1, only the URL itself is audited. With more, further pages on the same host are taken from the site's sitemap, in the order the sitemap lists them.",
+            "description": "How many pages to audit for each site. With 1, only the URL itself is audited. With more, further pages on the same host are taken from the site's sitemap, in the order the sitemap lists them.",
             "default": 1,
             "minimum": 1,
             "maximum": 50,

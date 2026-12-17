@@ -102,8 +102,10 @@ def main() -> int:
         # 不用 networkidle:帶分析追蹤、長輪詢或廣告的網站永遠達不到 idle,
         # 那會讓相當比例的真實站點量測失敗。改成分段等待,並且——關鍵——
         # 逾時後仍取回當下已渲染的 DOM。部分渲染結果遠比整個量測失敗有用。
+        status = None
         try:
-            page.goto(args.url, wait_until="domcontentloaded", timeout=ms)
+            response = page.goto(args.url, wait_until="domcontentloaded", timeout=ms)
+            status = response.status if response is not None else None
         except Exception as exc:
             notes.append(f"導覽逾時,以當下 DOM 為準: {type(exc).__name__}")
         try:
@@ -121,6 +123,7 @@ def main() -> int:
         "main_text": main_text(html),
         "rendered_html_bytes": len(html),
         "final_url": final_url,
+        "status": status,
         "wait_strategy": f"domcontentloaded + load + settle {args.settle}s",
         "notes": notes,
     }, ensure_ascii=False))
