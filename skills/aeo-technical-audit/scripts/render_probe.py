@@ -24,6 +24,15 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 
+# 走代理時在每個 frame 載入前執行:把 WebRTC 的進入點拿掉。Chromium 的旗標已經擋住
+# 不經代理的 UDP,這是第二層,免得哪一版的旗標行為變了沒人發現。
+NO_WEBRTC = """
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
+  try { Object.defineProperty(window, name, {value: undefined, writable: false, configurable: false}); }
+  catch (e) {}
+}
+"""
+
 BOILERPLATE_TAGS = ["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg"]
 
 
@@ -55,6 +64,8 @@ def main() -> int:
                     help="load 之後額外等待的秒數,供前端框架完成 hydration")
     ap.add_argument("--install", action="store_true",
                     help="下載 Chromium 瀏覽器,首次使用需執行一次")
+    ap.add_argument("--proxy", metavar="URL",
+                    help="讓瀏覽器的所有連線經過這個 HTTP 代理,連本機位址也不例外")
     args = ap.parse_args()
 
     if args.install:
@@ -66,7 +77,14 @@ def main() -> int:
 
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(headless=True)
+            # 拿這支腳本稽核別人給的網址時,頁面上的 JavaScript 可以叫瀏覽器去連內部位址。
+            # 要擋就得擋在網路層,所以只提供「全部走代理」這一個開關,過濾交給代理做。
+            # Chromium 預設不讓 localhost 與 169.254/16 走代理,<-loopback> 取消這個例外。
+            proxy = {"server": args.proxy, "bypass": "<-loopback>"} if args.proxy else None
+            # WebRTC 的 UDP 不經過 HTTP 代理,走代理時要另外關掉,不然過濾有洞。
+            flags = (["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+                     if args.proxy else [])
+            browser = p.chromium.launch(headless=True, proxy=proxy, args=flags)
         except Exception as exc:
             head = str(exc).splitlines()[0]
             print(json.dumps({
@@ -76,14 +94,18 @@ def main() -> int:
             return 2
 
         page = browser.new_page(user_agent=BROWSER_UA, viewport={"width": 1280, "height": 900})
+        if args.proxy:
+            page.add_init_script(NO_WEBRTC)
         ms = args.timeout * 1000
         notes = []
 
         # 不用 networkidle:帶分析追蹤、長輪詢或廣告的網站永遠達不到 idle,
         # 那會讓相當比例的真實站點量測失敗。改成分段等待,並且——關鍵——
         # 逾時後仍取回當下已渲染的 DOM。部分渲染結果遠比整個量測失敗有用。
+        status = None
         try:
-            page.goto(args.url, wait_until="domcontentloaded", timeout=ms)
+            response = page.goto(args.url, wait_until="domcontentloaded", timeout=ms)
+            status = response.status if response is not None else None
         except Exception as exc:
             notes.append(f"導覽逾時,以當下 DOM 為準: {type(exc).__name__}")
         try:
@@ -94,11 +116,14 @@ def main() -> int:
         page.wait_for_timeout(int(args.settle * 1000))
 
         html = page.content()
+        final_url = page.url
         browser.close()
 
     print(json.dumps({
         "main_text": main_text(html),
         "rendered_html_bytes": len(html),
+        "final_url": final_url,
+        "status": status,
         "wait_strategy": f"domcontentloaded + load + settle {args.settle}s",
         "notes": notes,
     }, ensure_ascii=False))

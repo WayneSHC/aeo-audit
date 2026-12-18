@@ -1,0 +1,11 @@
+# Playwright is deliberately absent: the base image ships it together with the
+# Chromium build it was made for, and installing another version here would
+# leave the two out of step.
+#
+# Exact versions, the ones the tests ran against. How charging behaves depends on
+# the SDK version and how robots.txt is matched depends on protego's, so neither
+# should change because a new release happened to be out on the day of a build.
+apify==4.4.0
+httpx==0.29.0
+protego==0.7.0
+beautifulsoup4==4.15.0

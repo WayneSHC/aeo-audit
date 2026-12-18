@@ -143,6 +143,10 @@ def main() -> int:
         c.eq("照樣實測的結果是放行", cu["live"]["blocked"], False)
         c.eq("遵守 robots.txt 的 bot 被擋時仍不實測",
              bot(d, "PerplexityBot")["live"]["reason"], "declared-disallowed")
+        # reason 是給人讀的說明(其中兩種只有中文),reason_code 給程式判讀。
+        # Apify Actor 靠它把結論寫成英文,不必去解析中文句子。
+        c.eq("宣告已擋而不實測的代碼",
+             bot(d, "PerplexityBot")["live"].get("reason_code"), "declared_disallowed")
 
         # --- 宣告層的 fallback:robots.txt 沒點名 Applebot 時,Apple 改照 Googlebot 的規則 ---
         ab = bot(d, "Applebot")
@@ -154,13 +158,16 @@ def main() -> int:
         pu = bot(d, "Perplexity-User")["live"]
         c.eq("偵測到差別待遇 (404 vs 200)", pu["blocked"], True)
         c.true("差別待遇的原因有寫明", "差別待遇" in pu["reason"], pu["reason"])
+        c.eq("差別待遇的代碼", pu.get("reason_code"), "differential_status")
 
         da = bot(d, "DuckAssistBot")["live"]
         c.eq("偵測到差別供稿 (內容量過少)", da["blocked"], True)
         c.true("差別供稿的原因有寫明", "差別供稿" in da["reason"], da["reason"])
+        c.eq("差別供稿的代碼", da.get("reason_code"), "differential_size")
 
         c.eq("正常 bot 未被誤判為封鎖",
              bot(d, "OAI-SearchBot")["live"]["blocked"], False)
+        c.eq("放行的代碼", bot(d, "OAI-SearchBot")["live"].get("reason_code"), "ok")
 
         # --- 機率性阻擋的複驗(單次探測會把擲硬幣結果寫成事實) ---
         am = bot(d, "Amazonbot")["live"]
@@ -170,6 +177,7 @@ def main() -> int:
         c.true("複驗次數少於總次數", 0 < am["blocked_samples"] < am["samples"],
                f"{am['blocked_samples']}/{am['samples']}")
         c.true("間歇性阻擋的原因有寫明", "間歇" in am["reason"], am["reason"])
+        c.eq("間歇性阻擋的代碼", am.get("reason_code"), "intermittent")
         c.eq("一致的封鎖仍標為一致", bot(d, "Perplexity-User")["live"]["consistent"], True)
 
         # --- 靜態主內容(無條件量測,不依賴 Playwright) ---
@@ -274,6 +282,8 @@ def main() -> int:
         c.eq("沒有 script 的短頁面不判為 JavaScript 空殼", sh.get("likely_js_shell"), False)
         c.eq("沒有 script 的短頁面找不到任何 JavaScript 證據", sh.get("js_app_signals"), [])
         c.eq("可執行的 script 數為 0", sh.get("script_count"), 0)
+        c.eq("跳過實測的代碼",
+             bot(dsh, "OAI-SearchBot")["live"].get("reason_code"), "skipped")
         c.true("note 說明它不是 CSR 空殼", "不是 CSR 空殼" in sh["note"], sh["note"])
         c.true("note 不建議導入 SSR", "修法是導入 SSR" not in sh["note"], sh["note"])
 

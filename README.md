@@ -147,6 +147,8 @@ claude plugin details aeo-audit
 工具呼叫的費用另外從你的 Agensi 餘額扣。它不含 Gemini,也沒有一頁摘要和兩輪比較。
 完整的兩個 skill 請照上面的步驟從這個 repo 安裝。
 
+**Apify**:技術稽核另外包成一個 Apify Actor,多網址輸入、每頁一列英文結論,原始碼在 [`apify/technical-audit/`](apify/technical-audit/)。目前還沒上架。
+
 ## 內含的 skill
 
 | Skill | 用途 | 需要 API key |
