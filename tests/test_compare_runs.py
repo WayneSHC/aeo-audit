@@ -115,6 +115,14 @@ def check_z(c: Checker, m) -> None:
     c.eq("1 個引擎(2 項檢定)門檻", round(m.z_limit(2), 3), 2.241)
     c.eq("2 個引擎(4 項檢定)門檻", round(m.z_limit(4), 3), 2.498)
     c.eq("3 個引擎(6 項檢定)門檻", round(m.z_limit(6), 3), 2.638)
+    # 判定用印出來的數字:z 與門檻都取到小數第三位再比,不會出現「z=2.638 超出範圍」
+    # 卻寫著「門檻 z ≤ 2.638」。0/120 對 5/120 的 z 是 2.25973。
+    ta = {"usable_samples": 120, "mentioned_samples": 0}
+    tb = {"usable_samples": 120, "mentioned_samples": 5}
+    tie = m._metric(ta, tb, "mentioned_samples", 2.25963)
+    c.eq("z 與門檻印出來都是 2.26:判在範圍內", (tie["z"], tie["within"]), (2.26, True))
+    c.false("z 2.260 對門檻 2.259:超出",
+            m._metric(ta, tb, "mentioned_samples", 2.2594)["within"])
 
 
 def check_compare(c: Checker, m) -> None:
@@ -190,6 +198,14 @@ def check_compare(c: Checker, m) -> None:
                measured_at="2026-12-15T03:00:00+00:00")
     c.eq("間隔 25 小時:不可比較", reasons(base, late), ["兩輪相隔 25.0 小時，超過 24 小時"])
     c.eq("先後順序顛倒也一樣算間隔", m.compare(late, base)["gap_hours"], 25.0)
+    edge = doc({"perplexity": [cell(1, 0)]}, queries=["甲"],
+               measured_at="2026-12-15T02:00:00+00:00")
+    c.eq("剛好 24 小時:可比較", (reasons(base, edge), m.compare(base, edge)["gap_hours"]),
+         ([], 24.0))
+    over = doc({"perplexity": [cell(1, 0)]}, queries=["甲"],
+               measured_at="2026-12-15T02:00:30+00:00")
+    c.eq("24 小時又 30 秒:先判定再進位,顯示 24.1 小時", reasons(base, over),
+         ["兩輪相隔 24.1 小時，超過 24 小時"])
     missing = doc({"perplexity": [cell(1, 0)]}, queries=["甲"], measured_at="")
     c.eq("量測時間缺漏:不可比較", reasons(base, missing), ["量測時間缺漏或無法解讀"])
     r = m.compare(base, late)
@@ -214,6 +230,31 @@ def check_compare(c: Checker, m) -> None:
     r = m.compare(a, doc({"chatgpt": [cell(1, 0)]}))
     c.true("沒有共同引擎仍可比較", r["comparable"])
     c.false("沒有共同引擎:不通過", r["reproducible"])
+
+
+def check_validation(c: Checker, m) -> None:
+    if not hasattr(m, "check_measurement"):
+        c.eq("有 check_measurement()", False, True)
+        return
+
+    def rejects(label: str, d) -> None:
+        try:
+            m.check_measurement(d)
+            c.eq(label, "沒有報錯", "ValueError")
+        except ValueError:
+            c.eq(label, "ValueError", "ValueError")
+
+    m.check_measurement(doc({"perplexity": [cell(1, 0, errors=1)]}))
+    m.check_measurement(doc({"perplexity": [cell(1, 0, old=True)]}))
+    c.true("正常的量測結果與舊版格式都收", True)
+    rejects("JSON 陣列不收", [doc({"perplexity": [cell(1, 0)]})])
+    rejects("技術稽核的結果不收", {"tool": "aeo-technical-audit", "schema_version": 1,
+                                   "url": "https://example.com/"})
+    rejects("沒有 results 不收", {"measured_at": "2026-12-14T02:00:00+00:00"})
+    rejects("results 是空的不收", {"results": []})
+    rejects("engines 不是物件不收", {"results": [{"query": "甲", "engines": "perplexity"}]})
+    rejects("樣本缺欄位不收",
+            {"results": [{"query": "甲", "engines": {"perplexity": {"samples": [{"x": 1}]}}}]})
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -254,6 +295,17 @@ def check_cli(c: Checker) -> None:
         p = run_cli(a, b, "--out", str(out))
         c.eq("--out 照樣回傳判定結果", p.returncode, 0)
         c.true("--out 寫出 JSON", out.exists() and json.loads(out.read_text("utf-8"))["reproducible"])
+        p = run_cli(a, b, "--out", str(t / "no-such-dir" / "result.json"))
+        c.eq("--out 的資料夾不存在:退出碼 2", p.returncode, 2)
+        c.false("--out 的資料夾不存在:不噴 traceback", "Traceback" in p.stderr)
+        listed = write("list.json", [doc({"perplexity": [cell(1, 0)]})])
+        p = run_cli(listed, b)
+        c.eq("內容是 JSON 陣列:退出碼 2", p.returncode, 2)
+        c.false("內容是 JSON 陣列:不噴 traceback", "Traceback" in p.stderr)
+        tech = write("tech.json", {"tool": "aeo-technical-audit", "schema_version": 1})
+        p = run_cli(tech, b)
+        c.eq("技術稽核的結果:退出碼 2", p.returncode, 2)
+        c.true("技術稽核的結果:寫明原因", "aeo-technical-audit" in p.stderr)
 
 
 def main() -> int:
@@ -265,6 +317,7 @@ def main() -> int:
     check_totals(c, m)
     check_z(c, m)
     check_compare(c, m)
+    check_validation(c, m)
     check_cli(c)
     for f in c.failed:
         print(f"  FAIL  {f}")

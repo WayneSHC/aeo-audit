@@ -125,6 +125,19 @@ def check_summary_data(c: Checker, m) -> None:
     bad_time = make_doc()
     bad_time["measured_at"] = "不明"
     c.eq("量測時間讀不懂時日期留空", m.summary_data(bad_time)["date"], "")
+    c.true("有記錄來源類別", d.get("categories_recorded"))
+    c.eq("舊版格式沒有記錄來源類別", m.summary_data(old_format_doc()).get("categories_recorded"),
+         False)
+
+
+def old_format_doc() -> dict:
+    """PR #11 之前的量測結果:樣本沒有 cited_source_categories。"""
+    d = make_doc()
+    for row in d["results"]:
+        for cell in row["engines"].values():
+            for smp in cell["samples"]:
+                smp.pop("cited_source_categories", None)
+    return d
 
 
 def check_render(c: Checker, m) -> None:
@@ -219,6 +232,25 @@ def check_cli(c: Checker) -> None:
         c.eq("圖檔不存在:退出碼 2", p.returncode, 2)
         p = run_cli(str(t / "nope.json"))
         c.eq("量測結果不存在:退出碼 2", p.returncode, 2)
+        p = run_cli(str(src), "-o", str(t / "no-such-dir" / "z.html"))
+        c.eq("-o 的資料夾不存在:退出碼 2", p.returncode, 2)
+        c.false("-o 的資料夾不存在:不噴 traceback", "Traceback" in p.stderr)
+        for name, bad in (("list.json", [make_doc()]),
+                          ("tech.json", {"tool": "aeo-technical-audit", "schema_version": 1})):
+            f = t / name
+            f.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            o = t / (name + ".html")
+            p = run_cli(str(f), "-o", str(o))
+            c.eq(f"{name} 不是可見度量測結果:退出碼 2", p.returncode, 2)
+            c.false(f"{name} 不是可見度量測結果:不產出檔案", o.exists())
+            c.false(f"{name} 不是可見度量測結果:不噴 traceback", "Traceback" in p.stderr)
+        old = t / "old.json"
+        old.write_text(json.dumps(old_format_doc(), ensure_ascii=False), encoding="utf-8")
+        p = run_cli(str(old), "-o", str(t / "old.html"))
+        c.eq("舊版格式照樣產出:退出碼 0", p.returncode, 0)
+        c.true("舊版格式:提醒少了來源類別這一段", "沒有記錄來源類別" in p.stderr)
+        p = run_cli(str(src), "-o", str(t / "new.html"))
+        c.eq("新版格式不提醒", p.stderr, "")
 
 
 def main() -> int:

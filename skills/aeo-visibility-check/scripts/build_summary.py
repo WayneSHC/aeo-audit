@@ -26,7 +26,7 @@ from pathlib import Path
 
 # 直接執行或測試以檔案路徑載入時,都要找得到同目錄的 compute_sov 與 compare_runs。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_runs import engine_totals, parse_time  # noqa: E402
+from compare_runs import engine_totals, load_measurement, parse_time  # noqa: E402
 from compute_sov import (  # noqa: E402
     SOURCE_CATEGORY_LABELS,
     classify_domain,
@@ -76,6 +76,10 @@ def summary_data(doc: dict, name: str | None = None, top: int = 5) -> dict:
                          "label": SOURCE_CATEGORY_LABELS[c], "samples": n} for d, n in others],
         "categories": [{"key": k, "label": SOURCE_CATEGORY_LABELS[k], "samples": n}
                        for k, n in cats],
+        # PR #11 之前的量測結果沒有這個欄位,「AI 從哪類來源得知」那一段會整段消失。
+        "categories_recorded": any("cited_source_categories" in s
+                                   for r in results for e in r["engines"].values()
+                                   for s in e["samples"] if "error" not in s),
         "caveat": doc.get("measurement_caveat") or DEFAULT_CAVEAT,
     }
 
@@ -205,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     src = Path(args.measurement)
     try:
-        doc = json.loads(src.read_text(encoding="utf-8"))
+        doc = load_measurement(src)
         images = []
         for arg in args.image:
             path, caption = parse_image_arg(arg)
@@ -213,8 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    data = summary_data(doc, args.name)
     out = Path(args.out) if args.out else _default_out(src)
-    out.write_text(render(summary_data(doc, args.name), images, args.cta), encoding="utf-8")
+    try:
+        out.write_text(render(data, images, args.cta), encoding="utf-8")
+    except OSError as exc:
+        print(f"error: 寫不出摘要：{exc}", file=sys.stderr)
+        return 2
+    if not data["categories_recorded"]:
+        print("warning: 這份量測結果沒有記錄來源類別（舊版格式），摘要裡沒有"
+              "「AI 從哪類來源得知」這一段。重新量測就會有。", file=sys.stderr)
     print(str(out.resolve()))
     return 0
 
