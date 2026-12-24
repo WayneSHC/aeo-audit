@@ -74,7 +74,7 @@ def record_openai(key: str) -> dict:
     r = httpx.post(
         "https://api.openai.com/v1/responses",
         headers={"Authorization": f"Bearer {key}"},
-        json={"model": "gpt-4.1", "input": QUERY,
+        json={"model": "gpt-6-luna", "input": QUERY,
               "tools": [{"type": "web_search"}]},
         timeout=120,
     )
@@ -85,7 +85,7 @@ def record_openai(key: str) -> dict:
 def record_gemini(key: str) -> dict:
     r = httpx.post(
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        "gemini-2.5-flash:generateContent",
+        "gemini-3.5-flash-lite:generateContent",
         headers={"x-goog-api-key": key},
         json={"contents": [{"parts": [{"text": QUERY}]}],
               "tools": [{"google_search": {}}]},
