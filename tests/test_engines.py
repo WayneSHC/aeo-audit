@@ -148,8 +148,8 @@ RECORDED_DIR = ROOT / "tests" / "fixtures" / "engines"
 # 這些正是手寫 fixture 驗不到的部分,因為手寫 fixture 的形狀是我們自己假設的。
 RECORDED_ADAPTERS = {
     "perplexity": ("ask_perplexity", "sonar"),
-    "openai": ("ask_openai", "gpt-4.1"),
-    "gemini": ("ask_gemini", "gemini-2.5-flash"),
+    "openai": ("ask_openai", "gpt-6-luna"),
+    "gemini": ("ask_gemini", "gemini-3.5-flash-lite"),
 }
 
 
@@ -213,7 +213,7 @@ def main() -> int:
 
     # ---- OpenAI --------------------------------------------------------
     m, cap = load_measure(OPENAI)
-    r = m.ask_openai("q", "k", "gpt-4.1", 10)
+    r = m.ask_openai("q", "k", "gpt-6-luna", 10)
     c.eq("OpenAI 打 Responses 端點", cap["url"], "https://api.openai.com/v1/responses")
     c.eq("OpenAI 有帶 web_search 工具", cap["json"]["tools"], [{"type": "web_search"}])
     c.eq("OpenAI 取出答案", r["answer"], "Example 公司成立於 2010 年。")
@@ -224,7 +224,7 @@ def main() -> int:
 
     # ---- Gemini:這裡是這次查核抓到的實質缺陷 ---------------------------
     m, cap = load_measure(GEMINI)
-    r = m.ask_gemini("q", "k", "gemini-2.5-flash", 10)
+    r = m.ask_gemini("q", "k", "gemini-3.5-flash-lite", 10)
     c.eq("Gemini 取出答案", r["answer"], "Example 公司成立於 2010 年。")
     c.true("Gemini 另外回報權威網域", "citation_domains" in r)
     c.eq("Gemini 網域取自 web.domain 而非轉址 uri",
@@ -233,12 +233,12 @@ def main() -> int:
            all("vertexaisearch" in u for u in r["citations"]))
 
     m, _ = load_measure(GEMINI_NO_DOMAIN)
-    r = m.ask_gemini("q", "k", "gemini-2.5-flash", 10)
+    r = m.ask_gemini("q", "k", "gemini-3.5-flash-lite", 10)
     c.eq("Gemini 無 domain 欄位時退回 title", r["citation_domains"], ["example.com"])
 
     # ---- 端到端:轉址網域絕不能被算成品牌被引用或佔進 SoV ---------------
     m, _ = load_measure(GEMINI)
-    s = m.run_sample("gemini", "q", "k", "gemini-2.5-flash", 10, "example.com", ["Example"])
+    s = m.run_sample("gemini", "q", "k", "gemini-3.5-flash-lite", 10, "example.com", ["Example"])
     c.true("Gemini 能正確判定品牌被引用", s["brand_cited"])
     c.eq("SoV 記的是真實來源", sorted(s["cited_domains"]), ["aljazeera.com", "example.com"])
     c.false("轉址網域沒有混進 SoV",
@@ -250,7 +250,7 @@ def main() -> int:
         "groundingMetadata": {"groundingChunks": [
             {"web": {"uri": "https://vertexaisearch.cloud.google.com/x"}}]},
     }]})
-    s = m.run_sample("gemini", "q", "k", "gemini-2.5-flash", 10, "example.com", [])
+    s = m.run_sample("gemini", "q", "k", "gemini-3.5-flash-lite", 10, "example.com", [])
     c.eq("抽不出真實來源時該筆不計入", s["cited_domains"], [])
     c.false("也不會誤判成品牌被引用", s["brand_cited"])
 

@@ -159,8 +159,8 @@ def scrub(text: str) -> str:
 
 ENGINES = {
     "perplexity": {"fn": ask_perplexity, "env": "PERPLEXITY_API_KEY", "model": "sonar"},
-    "openai":     {"fn": ask_openai,     "env": "OPENAI_API_KEY",     "model": "gpt-4.1"},
-    "gemini":     {"fn": ask_gemini,     "env": "GEMINI_API_KEY",     "model": "gemini-2.5-flash"},
+    "openai":     {"fn": ask_openai,     "env": "OPENAI_API_KEY",     "model": "gpt-6-luna"},
+    "gemini":     {"fn": ask_gemini,     "env": "GEMINI_API_KEY",     "model": "gemini-3.5-flash-lite"},
 }
 
 
