@@ -1,5 +1,6 @@
 {
-    "title": "SEO & AI-Readiness Technical Audit",
+    "title": "Website SEO Audit & Live AI Crawler Check",
+    "description": "List the pages to audit. Everything else has a default that suits a first run: each page gets the on-page SEO checks and the rendering comparison, and each site gets one live AI crawler check.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
@@ -23,9 +24,11 @@
             "unit": "pages"
         },
         "checkAiCrawlers": {
+            "sectionCaption": "Live AI crawler check",
+            "sectionDescription": "Runs once per site and is charged as its own event. Turn it off to audit pages only.",
             "title": "Send live requests as AI crawlers",
             "type": "boolean",
-            "description": "Requests the entry page with each AI crawler's user agent and compares the response with what a browser gets. This is what finds blocks made by a CDN or firewall that robots.txt does not show. It runs once per site, takes two to three minutes at the default settings, and is charged as its own event. Turn it off to check robots.txt rules only.",
+            "description": "Requests the entry page with each AI crawler's user agent and compares the response with what a browser gets. This is what finds blocks made by a CDN or firewall that robots.txt does not show. It runs once per site, takes about a minute and a half at the default settings, and is charged as its own event. Turn it off to check robots.txt rules only.",
             "default": true
         },
         "probeConfirmations": {
@@ -38,6 +41,7 @@
             "unit": "requests"
         },
         "renderCheck": {
+            "sectionCaption": "Rendering and timeouts",
             "title": "Compare static HTML with the rendered page",
             "type": "boolean",
             "description": "Loads each page in headless Chromium and measures how much of the rendered text is already in the HTML the server sent. Most AI crawlers do not run JavaScript, so text that only appears after rendering is text they do not see.",

@@ -1,13 +1,15 @@
 {
     "actorSpecification": 1,
-    "name": "aeo-technical-audit",
-    "title": "SEO & AI-Readiness Technical Audit",
-    "description": "Checks whether search engines and AI crawlers can fetch, render and index a page: live requests made as AI crawler user agents, a JavaScript rendering comparison, JSON-LD validation and on-page SEO tags. One row per page, with the measured evidence behind every finding.",
+    "name": "seo-audit-ai-crawler-check",
+    "title": "Website SEO Audit & Live AI Crawler Check",
+    "description": "SEO audit for any list of pages: indexability, canonical, title, meta description, headings, hreflang, structured data and JavaScript rendering. Also sends live requests as two dozen AI crawlers to show which ones the site blocks. One row per page, with the evidence behind every finding.",
     "version": "0.1",
     "buildTag": "latest",
+    "defaultMemoryMbytes": 2048,
     "minMemoryMbytes": 1024,
     "maxMemoryMbytes": 2048,
     "input": "./input_schema.json",
+    "output": "./output_schema.json",
     "storages": {
         "dataset": "./dataset_schema.json"
     }

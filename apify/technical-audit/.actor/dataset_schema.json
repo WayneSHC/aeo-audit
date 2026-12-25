@@ -1,6 +1,55 @@
 {
     "actorSpecification": 1,
-    "fields": {},
+    "fields": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "The page that was audited, as it was requested."},
+            "finalUrl": {"type": ["string", "null"], "description": "The URL after redirects."},
+            "httpStatus": {"type": ["integer", "null"], "description": "Final HTTP status code."},
+            "redirectCount": {"type": ["integer", "null"], "description": "Number of redirects followed to reach the final URL."},
+            "isSiteEntry": {"type": "boolean", "description": "True for the first page of each site. The site-level findings (robots.txt, sitemap, live AI crawler requests) are on this row."},
+            "error": {"type": ["string", "null"], "description": "Why the page could not be audited. Null when it was audited. Rows with an error are not charged."},
+            "issueCount": {"type": ["integer", "null"], "description": "Number of findings with severity issue."},
+            "warningCount": {"type": ["integer", "null"], "description": "Number of findings with severity warning."},
+            "indexable": {"type": ["boolean", "null"], "description": "True when the page returns 200 and carries no noindex."},
+            "title": {"type": ["string", "null"], "description": "Text of the title tag."},
+            "titleLength": {"type": ["integer", "null"], "description": "Length of the title in characters."},
+            "metaDescription": {"type": ["string", "null"], "description": "Content of the meta description."},
+            "metaDescriptionLength": {"type": ["integer", "null"], "description": "Length of the meta description in characters."},
+            "canonical": {"type": ["string", "null"], "description": "URL in the canonical link."},
+            "canonicalStatus": {"type": ["string", "null"], "description": "One of self, other, missing, conflicting: whether the canonical names this page, another URL, is absent, or is given more than once with different values."},
+            "h1": {"type": ["string", "null"], "description": "Text of the first h1 heading."},
+            "h1Count": {"type": ["integer", "null"], "description": "Number of h1 headings."},
+            "htmlLang": {"type": ["string", "null"], "description": "Value of the lang attribute on the html element."},
+            "hreflangCount": {"type": ["integer", "null"], "description": "Number of hreflang alternates."},
+            "mainContentChars": {"type": ["integer", "null"], "description": "Characters of main content in the HTML as served, before any JavaScript runs."},
+            "staticContentState": {"type": ["string", "null"], "description": "One of ok, thin, empty, by the amount of main content in the static HTML."},
+            "likelyJsShell": {"type": ["boolean", "null"], "description": "True when the static HTML looks like an empty shell filled in by JavaScript."},
+            "sentenceCoverage": {"type": ["number", "null"], "description": "Share of the rendered page's sentences, from 0 to 1, that are already in the static HTML. Null when the rendering comparison did not run."},
+            "jsonLdTypes": {"type": ["array", "null"], "items": {"type": "string"}, "description": "Schema.org types found in JSON-LD blocks."},
+            "jsonLdErrors": {"type": ["integer", "null"], "description": "Number of JSON-LD blocks that failed to parse."},
+            "aiBotsDisallowedByRobots": {"type": ["array", "null"], "items": {"type": "string"}, "description": "AI crawlers that robots.txt disallows for this page."},
+            "aiBotsBlocked": {"type": ["array", "null"], "items": {"type": "string"}, "description": "AI crawlers that were refused on every live request. Site entry rows only; null when the live check did not run."},
+            "aiBotsIntermittent": {"type": ["array", "null"], "items": {"type": "string"}, "description": "AI crawlers that were refused on some live requests and served on others. Site entry rows only."},
+            "sitemapUrl": {"type": ["string", "null"], "description": "The sitemap that was found for the site. Site entry rows only."},
+            "findings": {
+                "type": "array",
+                "description": "Every finding for the page, most severe first.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "check": {"type": "string", "description": "Id of the check, such as indexing.canonical."},
+                        "severity": {"type": "string", "description": "One of issue, warning, info, not_measured, pass."},
+                        "message": {"type": "string", "description": "What was found, in English."},
+                        "evidence": {"type": "object", "description": "The measured values the finding was derived from."}
+                    }
+                }
+            },
+            "rawAuditKey": {"type": ["string", "null"], "description": "Key of the record in the run's key-value store that holds the complete measurement for this page."},
+            "auditedAt": {"type": ["string", "null"], "description": "When the page was audited, ISO 8601."}
+        }
+    },
     "views": {
         "overview": {
             "title": "Overview",

@@ -1,0 +1,19 @@
+{
+    "actorOutputSchemaVersion": 1,
+    "title": "Output of the SEO audit",
+    "description": "One dataset row per audited page, and the complete measurement behind each row in the key-value store.",
+    "properties": {
+        "results": {
+            "type": "string",
+            "title": "Audit results, one row per page",
+            "description": "Flat columns for a spreadsheet plus the full list of findings for each page.",
+            "template": "{{links.apiDefaultDatasetUrl}}/items"
+        },
+        "rawAudits": {
+            "type": "string",
+            "title": "Raw measurements",
+            "description": "Key-value store records named raw-0000, raw-0001 and so on. Each row's rawAuditKey column names its record.",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
+        }
+    }
+}
