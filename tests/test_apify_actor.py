@@ -97,6 +97,41 @@ def load(name: str):
     return importlib.import_module(name)
 
 
+# 各段測試產生的輸出列都記在這裡,最後一段拿它們對資料集的欄位定義。
+SEEN_ROWS: list[dict] = []
+
+_JSON_TYPES = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+    "array": lambda v: isinstance(v, list),
+    "object": lambda v: isinstance(v, dict),
+}
+
+
+def schema_errors(value, schema: dict, path: str = "row") -> list[str]:
+    """value 哪裡不符合 schema。只認資料集欄位定義用到的三個關鍵字:type、properties、items。
+
+    Apify 會拿這份定義驗每一筆寫入的資料,不合就整筆拒收。型別寫錯一個,
+    上架後每一列都寫不進去,所以用測試產生的列先驗過。
+    """
+    wanted = schema.get("type")
+    kinds = [wanted] if isinstance(wanted, str) else list(wanted or [])
+    if kinds and not any(_JSON_TYPES[k](value) for k in kinds):
+        return [f"{path}: {type(value).__name__} 不在 {kinds}"]
+    errors: list[str] = []
+    if isinstance(value, dict):
+        for key, sub in (schema.get("properties") or {}).items():
+            if key in value:
+                errors += schema_errors(value[key], sub, f"{path}.{key}")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for i, item in enumerate(value):
+            errors += schema_errors(item, schema["items"], f"{path}[{i}]")
+    return errors
+
+
 # --------------------------------------------------------------------------
 # 輸入驗證
 # --------------------------------------------------------------------------
@@ -609,9 +644,11 @@ def check_findings(c: Checker) -> None:
     healthy_facts = analyze(onpage, FULL_PAGE)
 
     def row(raw=None, facts="default", sitemap_info=SITEMAP_OK, entry=True, render=True, ai=True):
-        return m.build_row(PAGE_URL, raw if raw is not None else make_raw(),
-                           healthy_facts if facts == "default" else facts, sitemap_info,
-                           is_site_entry=entry, render_requested=render, ai_check_requested=ai)
+        built = m.build_row(PAGE_URL, raw if raw is not None else make_raw(),
+                            healthy_facts if facts == "default" else facts, sitemap_info,
+                            is_site_entry=entry, render_requested=render, ai_check_requested=ai)
+        SEEN_ROWS.append(built)
+        return built
 
     def sev(r, check):
         hits = [f for f in r["findings"] if f["check"] == check]
@@ -1298,6 +1335,7 @@ def run_cli(args: list[str], timeout: int = 600):
     cmd = ["uv", "run", "--script", str(SRC / "runner.py"), *args]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    SEEN_ROWS.extend(row for row in rows if isinstance(row, dict))
     return proc, rows
 
 
@@ -1838,7 +1876,9 @@ def run_built_actor(out: Path, actor_input: dict, storage: Path | None = None, *
         raws = {f.name: json.loads(f.read_text(encoding="utf-8"))
                 for f in store.glob("raw-[0-9][0-9][0-9][0-9]")}
         events = collections.Counter(e["event_name"] for e in items("charging-log"))
-        return proc, items("default"), raws, events
+        rows = items("default")
+        SEEN_ROWS.extend(rows)
+        return proc, rows, raws, events
 
 
 def check_apify_run(c: Checker, out: Path, base: str) -> None:
@@ -1921,13 +1961,32 @@ def check_build(c: Checker) -> None:
         dataset = json.loads((out / ".actor" / "dataset_schema.json").read_text(encoding="utf-8"))
         c.eq("actor.json 的規格版本、名稱與標題",
              (actor["actorSpecification"], actor["name"], actor["title"]),
-             (1, "aeo-technical-audit", "SEO & AI-Readiness Technical Audit"))
+             (1, "seo-audit-ai-crawler-check", "Website SEO Audit & Live AI Crawler Check"))
+        # Apify 的建議長度:標題 40 到 50 個字元,說明最多 300 個字元。
+        c.true("標題長度在 40 到 50 個字元之間", 40 <= len(actor["title"]) <= 50)
+        c.true("說明不超過 300 個字元", 0 < len(actor["description"]) <= 300)
+        c.eq("輸入表單的標題和 Actor 標題一致", schema["title"], actor["title"])
         c.true("版本格式是 數字.數字", re.fullmatch(r"\d+\.\d+", actor["version"]))
         c.true("actor.json 指向的設定檔存在",
                (out / ".actor" / actor["input"]).is_file()
+               and (out / ".actor" / actor["output"]).is_file()
                and (out / ".actor" / actor["storages"]["dataset"]).is_file())
         c.true("記憶體下限不超過上限", actor["minMemoryMbytes"] <= actor["maxMemoryMbytes"])
+        c.true("預設記憶體落在上下限之間",
+               actor["minMemoryMbytes"] <= actor["defaultMemoryMbytes"] <= actor["maxMemoryMbytes"])
         c.false("actor.json 的說明是英文", CJK_RE.search(json.dumps(actor, ensure_ascii=False)))
+
+        # 沒有輸出結構檔的 Actor 不會出現在 Apify Store 的搜尋結果裡。
+        output = json.loads((out / ".actor" / actor["output"]).read_text(encoding="utf-8"))
+        c.eq("輸出結構的規格版本", output["actorOutputSchemaVersion"], 1)
+        c.true("輸出結構有標題", output.get("title"))
+        c.eq("每個輸出都有標題和連結樣板",
+             [k for k, v in output["properties"].items()
+              if not (v.get("title") and "{{links." in v.get("template", ""))], [])
+        c.true("輸出結構指到預設資料集",
+               any(v["template"] == "{{links.apiDefaultDatasetUrl}}/items"
+                   for v in output["properties"].values()))
+        c.false("輸出結構是英文", CJK_RE.search(json.dumps(output, ensure_ascii=False)))
 
         props = schema["properties"]
         c.eq("輸入欄位", set(props), {"urls", "maxPagesPerSite", "checkAiCrawlers",
@@ -1969,6 +2028,11 @@ def check_build(c: Checker) -> None:
         c.eq("README 提到每一個輸入欄位", [k for k in props if k not in readme], [])
         c.eq("README 提到每一項檢查",
              [k for k in [*fd.PAGE_CHECKS, *fd.SITE_CHECKS] if k not in readme], [])
+        # Apify 的上架條款禁止在說明頁連到平台以外的產品或服務。範例網址不算。
+        hosts = {h.lower() for h in re.findall(r"https?://([A-Za-z0-9.-]+)", readme)}
+        c.eq("README 沒有連到站外", sorted(h for h in hosts if h != "example.com"), [])
+        c.false("README 不用一級標題(Apify 拿 Actor 名稱當一級標題)",
+                re.search(r"^# ", readme, re.M))
 
         uses_sdk = sorted(f for f in files if f.endswith(".py") and re.search(
             r"^\s*(?:import apify|from apify)\b", (out / f).read_text(encoding="utf-8"), re.M))
@@ -2685,6 +2749,42 @@ def check_render_main_document(c: Checker) -> None:
         srv.shutdown()
 
 
+def check_dataset_fields(c: Checker) -> None:
+    """資料集的欄位定義要對得上程式真的寫出去的每一列。排在最後,前面各段產生的列都驗得到。"""
+    fd, onpage = load("findings"), load("onpage")
+    dataset = json.loads((ACTOR / ".actor" / "dataset_schema.json").read_text(encoding="utf-8"))
+    fields = dataset["fields"]
+    props = fields.get("properties") or {}
+    c.eq("欄位定義是一個物件", fields.get("type"), "object")
+    c.true("$schema 不是省略就是 draft-07 的固定值(Apify 只收這一個)",
+           fields.get("$schema", "http://json-schema.org/draft-07/schema#")
+           == "http://json-schema.org/draft-07/schema#")
+    c.eq("欄位定義和輸出列的欄位一一對應", sorted(props), sorted(fd.ROW_KEYS))
+    c.eq("每個欄位都有型別和說明",
+         [k for k, v in props.items() if not (v.get("type") and v.get("description"))], [])
+    # 必填和禁止多餘欄位都會讓平台拒收資料:錯誤列大多是空值,以後加欄位也不該卡住。
+    c.false("沒有必填欄位", fields.get("required"))
+    c.true("允許定義以外的欄位", fields.get("additionalProperties", True))
+    c.false("欄位說明是英文", CJK_RE.search(json.dumps(fields, ensure_ascii=False)))
+
+    facts = analyze(onpage, FULL_PAGE)
+    own = [
+        fd.error_row(PAGE_URL, "The page returned HTTP 404.", http_status=404),
+        fd.error_row(PAGE_URL, "The request timed out."),
+        fd.build_row(PAGE_URL, make_raw(), facts, SITEMAP_OK, is_site_entry=True,
+                     render_requested=True, ai_check_requested=True),
+        fd.build_row(PAGE_URL, make_raw(), facts, None, is_site_entry=False,
+                     render_requested=False, ai_check_requested=False),
+        fd.build_row(PAGE_URL, make_raw(), None, None, is_site_entry=True,
+                     render_requested=True, ai_check_requested=False),
+    ]
+    c.eq("壞掉的型別驗得出來(這個檢查本身有作用)",
+         len(schema_errors({**own[0], "httpStatus": "404", "findings": [{"check": 1}]}, fields)), 2)
+    rows = [json.loads(json.dumps(row)) for row in [*own, *SEEN_ROWS]]
+    broken = sorted({err for row in rows for err in schema_errors(row, fields)})
+    c.eq(f"{len(rows)} 列輸出都符合欄位定義", broken[:12], [])
+
+
 SECTIONS = [
     ("輸入驗證", check_input),
     ("頁面 SEO 量測", check_onpage),
@@ -2704,6 +2804,7 @@ SECTIONS = [
     ("重新啟動與寫入失敗", check_actor_restart),
     ("組裝的內容物", check_build_hygiene),
     ("渲染時主文件的狀態(真的瀏覽器)", check_render_main_document),
+    ("輸出列符合資料集欄位定義", check_dataset_fields),
 ]
 
 

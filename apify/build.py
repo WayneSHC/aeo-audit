@@ -23,6 +23,9 @@ because nothing in this folder can set them:
   not be audited are written without a charge, and that event would charge them.
 - Give the Actor a default run timeout that fits its largest input. A hundred
   sites with the live crawler requests on take several hours.
+
+The listing steps, the text to paste into Console and the prices are in
+`apify/listing.md`.
 """
 
 from __future__ import annotations
